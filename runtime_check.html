@@ -202,7 +202,92 @@
       const towerPos = new THREE.Vector3(45, CONFIG.airportElev + 20, 15);
       check("tower camera near airport elevation", Math.abs(towerPos.y - (CONFIG.airportElev + 20)) < 0.01);
 
-      // --- 5. Frame rate measurement ---
+      // --- 5. Control surface hinge pivots (regression) ---
+      const pivotRoles = ["aileronL", "aileronR", "elevatorLeft", "elevatorRight", "elevatorTrim", "rudder", "flaps"];
+      for (const role of pivotRoles) {
+        const p = aircraft.parts[role];
+        check(`role '${role}' is a hinge pivot`, p && p.userData && p.userData.isHingePivot === true);
+      }
+
+      // Hinge location sanity in source frame: the hinge point must sit at the
+      // surface's leading edge (min.x of the geometry bbox, mapped into the
+      // parent frame) and lie forward of the trailing edge. Mesh node
+      // translations are zero in this asset, so geometry coords are already
+      // parent-frame coords; oldPos = pivot.position + mesh.position.
+      if (aircraft.parts.elevatorLeft && aircraft.parts.elevatorLeft.children.length) {
+        const pivot = aircraft.parts.elevatorLeft;
+        const mesh = pivot.children[0];
+        const oldPos = pivot.position.clone().add(mesh.position);
+        const bb = mesh.geometry.boundingBox;
+        const leadingEdgeX = oldPos.x + bb.min.x;
+        const trailingEdgeX = oldPos.x + bb.max.x;
+        check("elevator hinge at leading edge", Math.abs(pivot.position.x - leadingEdgeX) < 1e-6);
+        check("hinge forward of trailing edge", pivot.position.x < trailingEdgeX);
+      }
+
+      // Deflection behavior, tested in the SOURCE frame (nose -X, length X,
+      // span Y, height Z; up = +Z). This is orientation-independent and matches
+      // the node-level regression test. Nose-up deflection (rotation.y < 0)
+      // raises the trailing edge in source +Z.
+      {
+        const pivot = aircraft.parts.elevatorLeft;
+        const mesh = pivot.children[0];
+        const bb = mesh.geometry.boundingBox;
+        // Trailing-edge point in geometry space (aft edge, +X in source frame)
+        const trailGeom = new THREE.Vector3(
+          bb.max.x,
+          (bb.max.y + bb.min.y) / 2,
+          (bb.max.z + bb.min.z) / 2
+        );
+        mesh.updateMatrix();
+
+        // Source-frame trailing edge at zero rotation
+        pivot.rotation.y = 0;
+        pivot.updateMatrix();
+        const mBefore = pivot.matrix.clone().multiply(mesh.matrix);
+        const trailBefore = trailGeom.clone().applyMatrix4(mBefore);
+        const hingeBefore = pivot.position.clone(); // hinge point is invariant
+
+        // Nose-up deflection
+        pivot.rotation.y = -0.3;
+        pivot.updateMatrix();
+        const mAfter = pivot.matrix.clone().multiply(mesh.matrix);
+        const trailAfter = trailGeom.clone().applyMatrix4(mAfter);
+        const hingeAfter = pivot.position.clone();
+
+        check("elevator hinge fixed under deflection", hingeBefore.distanceTo(hingeAfter) < 1e-9);
+        check("elevator trailing edge deflects up (nose-up)", trailAfter.z > trailBefore.z + 0.01);
+        log(`deflection debug (source frame): trailBefore.z=${trailBefore.z.toFixed(4)} trailAfter.z=${trailAfter.z.toFixed(4)}`, "info");
+        pivot.rotation.y = 0; // reset before rendering deflected views
+      }
+
+      // Render deflected surfaces for visual verification (two canvases)
+      aircraft.parts.elevatorLeft.rotation.y = -0.3;
+      aircraft.parts.elevatorRight.rotation.y = -0.3;
+      aircraft.parts.aileronL.rotation.y = -0.35;
+      aircraft.parts.aileronR.rotation.y = 0.35;
+      aircraft.parts.rudder.rotation.z = -0.3;
+      aircraft.parts.flaps.rotation.y = 0.5;
+      aircraftGroup.updateMatrixWorld(true);
+
+      // Tail view: elevators + rudder
+      camera.position.set(3, 2.5, 9);
+      camera.lookAt(0, 0.6, 5.5);
+      renderer.render(scene, camera);
+      log("Rendered deflected tail view (elevators up, rudder deflected)", "info");
+
+      // Wing view: flaps + ailerons
+      const wingRenderer = new THREE.WebGLRenderer({ antialias: true });
+      wingRenderer.setSize(800, 480);
+      wingRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(wingRenderer.domElement);
+      const wingCamera = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      wingCamera.position.set(0, 3, 7);
+      wingCamera.lookAt(2.5, 0.4, 1.1);
+      wingRenderer.render(scene, wingCamera);
+      log("Rendered deflected wing view (flaps down, ailerons deflected)", "info");
+
+      // --- 6. Frame rate measurement ---
       const frameTimes = [];
       let last = performance.now();
       await new Promise((resolve) => {
@@ -229,7 +314,7 @@
         log("performance.memory unavailable (Safari/other) — memory not measured here", "info");
       }
 
-      // --- 6. Runtime errors ---
+      // --- 7. Runtime errors ---
       check("no runtime errors captured", errors.length === 0);
       if (errors.length) log("Errors: " + errors.join("; "), "fail");
 

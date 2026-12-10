@@ -135,11 +135,15 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Handle special keys (camera, reset, pause) — discrete presses
+// Handle special keys (camera, reset, pause, flaps) — discrete presses
 window.addEventListener("keydown", (e) => {
   if (e.code === "KeyC") cycleCamera();
   if (e.code === "KeyR") resetFlight();
   if (e.code === "Escape" || e.code === "KeyP") togglePause();
+  if (e.code === "KeyF") {
+    flapIndex = (flapIndex + 1) % FLAP_SETTINGS.length;
+    hud.toast(`Flaps: ${Math.round(FLAP_SETTINGS[flapIndex] * FLAP_MAX_DEG)}\u00b0`, 2);
+  }
 });
 
 // Fixed-step physics accumulator
@@ -150,6 +154,19 @@ let lastTime = performance.now();
 // Smoothed control state for animating surfaces
 const controlState = { aileron: 0, elevator: 0, rudder: 0 };
 let gearExtend = 1;
+
+// Flap setting cycle (KeyF): 0° / 15° / 30°. Visual only — aerodynamic coupling
+// of flaps is a later-phase concern; physics constants are untouched here.
+const FLAP_SETTINGS = [0, 0.5, 1];
+const FLAP_MAX_DEG = 30;
+const FLAP_MAX = (FLAP_MAX_DEG * Math.PI) / 180;
+let flapIndex = 0;
+let flapDeploy = 0; // eased deployed fraction toward FLAP_SETTINGS[flapIndex]
+
+// Surface deflection limits (radians)
+const AILERON_MAX = 0.35;
+const ELEVATOR_MAX = 0.3;
+const RUDDER_MAX = 0.3;
 
 function updateAircraftVisuals(dt) {
   aircraftGroup.position.copy(model.pos);
@@ -165,17 +182,29 @@ function updateAircraftVisuals(dt) {
     parts.blurDisc.material.opacity = Math.min(model.throttle, 1) * 0.35;
   }
 
-  // Animate control surfaces (smoothed toward current input)
+  // Animate control surfaces about hinge pivots (src/controlSurfaces.js).
+  // Signs are in the source frame of the loaded scene: positive rotation.y
+  // moves the trailing edge toward -Z (down); positive rotation.z moves the
+  // rudder trailing edge toward +Y (source right wing).
   const input = getFlightInput();
   const smooth = 1 - Math.exp(-8 * dt);
   controlState.aileron += (input.roll - controlState.aileron) * smooth;
   controlState.elevator += (input.pitch - controlState.elevator) * smooth;
   controlState.rudder += (input.yaw - controlState.rudder) * smooth;
 
-  if (parts.aileronL) parts.aileronL.rotation.x = controlState.aileron * 0.35;
-  if (parts.aileronR) parts.aileronR.rotation.x = -controlState.aileron * 0.35;
-  if (parts.elevator) parts.elevator.rotation.x = controlState.elevator * 0.3;
-  if (parts.rudder) parts.rudder.rotation.y = controlState.rudder * 0.3;
+  // Roll right: right aileron trailing edge down, left aileron trailing edge up
+  if (parts.aileronL) parts.aileronL.rotation.y = -controlState.aileron * AILERON_MAX;
+  if (parts.aileronR) parts.aileronR.rotation.y = controlState.aileron * AILERON_MAX;
+  // Nose up: elevator trailing edges up (negative rotation.y in source frame)
+  if (parts.elevatorLeft) parts.elevatorLeft.rotation.y = -controlState.elevator * ELEVATOR_MAX;
+  if (parts.elevatorRight) parts.elevatorRight.rotation.y = -controlState.elevator * ELEVATOR_MAX;
+  // Elevator trim stays static (real trim tabs are fixed)
+  // Yaw left: rudder trailing edge toward source -Y (negative rotation.z)
+  if (parts.rudder) parts.rudder.rotation.z = -controlState.rudder * RUDDER_MAX;
+
+  // Flaps ease toward the selected setting and deploy downward
+  flapDeploy += (FLAP_SETTINGS[flapIndex] - flapDeploy) * (1 - Math.exp(-4 * dt));
+  if (parts.flaps) parts.flaps.rotation.y = flapDeploy * FLAP_MAX;
 
   // Landing gear retract animation (skipped when no gear pivots are present)
   const target = model.grounded ? 1 : 0;

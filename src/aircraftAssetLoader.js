@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "../vendor/jsm/loaders/GLTFLoader.js";
+import { HINGE_SPECS, attachHingePivot } from "./controlSurfaces.js";
 
 // ---------------------------------------------------------------------------
 // Aircraft coordinate system (shared by the visual model and FlightModel).
@@ -53,12 +54,19 @@ export const AIRCRAFT_MODELS = {
     // Source geometry is already in metres, so no rescaling is needed.
     scale: 1.0,
     // Animated part roles matched by node name (case-insensitive).
+    // Control surfaces are resolved individually so both elevators can be
+    // animated and flaps can be wired; hinge pivots are attached after
+    // resolution (see src/controlSurfaces.js).
     parts: {
       propeller: ["prop", "propeller", "spinner"],
       aileronL: ["leftaileron", "aileron_l", "aileron_left"],
       aileronR: ["rightaileron", "aileron_r", "aileron_right"],
-      elevator: ["elevator", "elevatorleft", "elevatorright", "elevatortrim"],
-      rudder: ["rudder", "rudder_1"],
+      elevatorLeft: ["elevatorleft", "elevator_l", "elevator_left"],
+      elevatorRight: ["elevatorright", "elevator_r", "elevator_right"],
+      elevatorTrim: ["elevatortrim", "elevator_trim"],
+      // 'rudder' is a geometry-less scene-root node; the actual rudder mesh is 'rudder_1'.
+      rudder: ["rudder_1", "rudder"],
+      flaps: ["flaps", "flap", "flaps_1"],
       gearL: ["LeftWheel", "gear_left", "gear_l"],
       gearR: ["RightWheel", "gear_right", "gear_r"],
       gearNose: ["NoseWheel", "gear_nose", "gear_n"],
@@ -112,6 +120,16 @@ export class AircraftAssetLoader {
 
     // Resolve animated parts by name convention (inside the oriented scene).
     const parts = this._findParts(scene, model.parts);
+
+    // Wrap control-surface meshes in hinge pivots so animation deflects each
+    // surface about its hinge line instead of translating the mesh origin.
+    // Roles without geometry (missing nodes) are left as-is (null).
+    for (const role of Object.keys(HINGE_SPECS)) {
+      const node = parts[role];
+      if (node && node.isObject3D && node.geometry) {
+        parts[role] = attachHingePivot(node, role);
+      }
+    }
 
     // Cockpit camera anchor: always a fresh anchor in the ROOT (target-frame)
     // local space toward the nose (-Z). Using a fresh anchor (not a reparented
