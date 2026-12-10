@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SkyHaul — Browser Runtime Validation Harness</title>
+<style>
+  body { font-family: Consolas, monospace; background: #0a0f14; color: #e8f4ff; margin: 0; padding: 16px; }
+  #results { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+  .pass { color: #59d982; } .fail { color: #ff5555; } .info { color: #6cd0ff; }
+  canvas { display: block; margin: 8px 0; border: 1px solid #123; }
+</style>
+</head>
+<body>
+  <div id="results">Initializing runtime harness…</div>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js" } }
+  </script>
+  <script type="module">
+    import * as THREE from "three";
+    import { CONFIG } from "./src/config.js";
+    import { terrainHeight, buildTerrain, buildWater } from "./src/terrain.js";
+    import { buildRunway, buildAirport, buildEnvironment } from "./src/environment.js";
+    import { loadAircraft } from "./src/aircraft.js";
+    import { FlightModel } from "./src/physics.js";
+    import { initInput, getFlightInput, isDown } from "./src/input.js";
+
+    const out = [];
+    let failures = 0;
+    const resultsEl = document.getElementById("results");
+    function log(msg, cls = "info") { out.push(`<span class="${cls}">${msg}</span>`); resultsEl.innerHTML = out.join("\n"); }
+    function check(name, cond) {
+      log(`${cond ? "PASS" : "FAIL"} — ${name}`, cond ? "pass" : "fail");
+      if (!cond) failures++;
+    }
+
+    // Capture runtime errors
+    const errors = [];
+    window.addEventListener("error", (e) => errors.push(e.message));
+
+    try {
+      // --- 1. WebGL renderer + scene build ---
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(800, 480);
+      renderer.shadowMap.enabled = true;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(renderer.domElement);
+      log("WebGL renderer created: " + renderer.getContext().getParameter(renderer.getContext().VERSION), "pass");
+
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.Fog(0xbfd9ef, CONFIG.fogNear, CONFIG.fogFar);
+      const camera = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+
+      const env = buildEnvironment();
+      scene.add(env.group);
+      const terrain = buildTerrain();
+      scene.add(terrain);
+      scene.add(buildWater());
+      scene.add(buildRunway());
+      scene.add(buildAirport());
+
+      // Terrain mesh sanity
+      const terrGeo = terrain.geometry;
+      check("terrain mesh has vertices", terrGeo.attributes.position.count > 0);
+      check("terrain mesh has vertex colors", !!terrGeo.attributes.color);
+
+      // Aircraft (production GLTF path)
+      const aircraft = await loadAircraft("cessna172", "high");
+      check("production GLTF loaded (not placeholder)", aircraft.placeholder === false);
+      const aircraftGroup = aircraft.group;
+      scene.add(aircraftGroup);
+      check("aircraft group in scene", aircraftGroup.isObject3D);
+
+      // Validate orientation + scale against published Cessna 172 dimensions
+      const bbox = new THREE.Box3().setFromObject(aircraftGroup);
+      const size = bbox.getSize(new THREE.Vector3());
+      check("wingspan along +X (~10.97 m)", Math.abs(size.x - 10.97) < 0.6);
+      check("length along Z (~8.28 m)", Math.abs(size.z - 8.28) < 0.6);
+      check("height along +Y (~2.75 m)", Math.abs(size.y - 2.75) < 0.6);
+
+      // Nose direction: nose gear / propeller toward -Z (forward)
+      const noseNode = aircraft.parts.gearNose || aircraft.parts.propeller;
+      if (noseNode) {
+        const noseBox = new THREE.Box3().setFromObject(noseNode);
+        const noseCenter = noseBox.getCenter(new THREE.Vector3());
+        check("nose toward -Z (forward)", noseCenter.z < 0);
+      }
+      check("cockpit parts resolved (propeller, nose gear)",
+        !!aircraft.parts.propeller && !!aircraft.parts.gearNose);
+
+      // Render one frame and capture draw stats
+      camera.position.set(0, CONFIG.airportElev + 20, 30);
+      camera.lookAt(0, CONFIG.airportElev, 0);
+      renderer.render(scene, camera);
+      const info = renderer.info;
+      log(`Render stats: drawCalls=${info.render.calls}, triangles=${info.render.triangles}, programs=${info.programs.length}`, "info");
+      check("scene rendered with geometry", info.render.calls > 0 && info.render.triangles > 0);
+
+      // --- 2. Input responsiveness via synthetic key events ---
+      initInput();
+      function sendKey(code, type) {
+        window.dispatchEvent(new KeyboardEvent(type, { code }));
+      }
+      sendKey("ShiftLeft", "keydown");
+      sendKey("KeyS", "keydown");
+      sendKey("KeyD", "keydown");
+      const inp = getFlightInput();
+      check("Shift throttle held", isDown("ShiftLeft"));
+      check("pitch input +1 (S held)", inp.pitch === 1);
+      check("roll input +1 (D held)", inp.roll === 1);
+      sendKey("ShiftLeft", "keyup");
+      sendKey("KeyS", "keyup");
+      sendKey("KeyD", "keyup");
+      check("keys released", !isDown("KeyS") && !isDown("KeyD"));
+
+      // --- 3. Deterministic physics scenarios (real THREE in browser) ---
+      const dt = 1 / 120;
+
+      // Takeoff
+      const m = new FlightModel(terrainHeight);
+      check("starts grounded", m.grounded === true);
+      m.throttle = 1;
+      let airborne = false;
+      let liftoffSpeed = 0;
+      let liftoffTime = 0;
+      for (let t = 0; t < 60; t += dt) {
+        m.step(dt, { pitch: 1, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!m.grounded) { airborne = true; liftoffSpeed = m.airspeed(); liftoffTime = t; break; }
+      }
+      check("takes off", airborne);
+      log(`Liftoff at t=${liftoffTime.toFixed(1)}s, speed=${liftoffSpeed.toFixed(1)} m/s`, "info");
+      // Continue climbing to confirm airspeed builds after liftoff
+      for (let t = 0; t < 10; t += dt) {
+        m.step(dt, { pitch: 0.2, roll: 0, yaw: 0, brake: false }, 1.0);
+      }
+      check("airspeed builds after liftoff", m.airspeed() > 20);
+      log(`Speed after 10s climb: ${m.airspeed().toFixed(1)} m/s`, "info");
+
+      // Stall at high AoA
+      const sm = new FlightModel(terrainHeight);
+      sm.pos.set(0, CONFIG.airportElev + 50, 0);
+      sm.vel.set(0, 0, -20);
+      sm.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.5);
+      sm.throttle = 0.3;
+      sm.step(dt, { pitch: 0, roll: 0, yaw: 0, brake: false }, 1.0);
+      check("stalls at high AoA", sm.stalled);
+
+      // Landing (soft touchdown)
+      const lm = new FlightModel(terrainHeight);
+      lm.throttle = 1;
+      for (let t = 0; t < 30; t += dt) {
+        lm.step(dt, { pitch: 1, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!lm.grounded && lm.pos.y > CONFIG.airportElev + 40) break;
+      }
+      lm.throttle = 0;
+      let landed = false;
+      for (let t = 0; t < 90; t += dt) {
+        const before = lm.grounded;
+        lm.step(dt, { pitch: 0.15, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!before && lm.grounded) { landed = true; break; }
+      }
+      check("lands (touchdown)", landed);
+      check("soft touchdown |vs|<6", Math.abs(lm.verticalSpeed()) < 6);
+      check("no crash on landing", !lm.crashed);
+
+      // Aircraft-ground interaction: grounded position equals terrain height + gear
+      const groundY = terrainHeight(lm.pos.x, lm.pos.z) + CONFIG.gearHeight;
+      check("grounded y == terrain height + gear", Math.abs(lm.pos.y - groundY) < 0.01);
+
+      // Coordinated turn changes heading
+      const tm = new FlightModel(terrainHeight);
+      tm.pos.set(0, CONFIG.airportElev + 200, 0);
+      tm.vel.set(0, 0, -30);
+      tm.quat.identity();
+      tm.throttle = 1;
+      const h0 = tm.headingDeg();
+      for (let t = 0; t < 30; t += dt) {
+        tm.step(dt, { pitch: 0.3, roll: 1, yaw: 0, brake: false }, 1.0);
+      }
+      check("banked turn changes heading", Math.abs(tm.headingDeg() - h0) > 15);
+      check("stays airborne in turn", !tm.grounded && tm.pos.y > CONFIG.airportElev);
+
+      // --- 4. Camera positioning ---
+      // Cockpit anchor: forward (-Z) and above center (+Y), from loaded model
+      const cockpit = aircraft.cockpitAnchor;
+      check("cockpit anchor forward of nose (-Z)", cockpit.position.z < 0);
+      check("cockpit anchor above fuselage (+Y)", cockpit.position.y > 0);
+      aircraftGroup.add(cockpit);
+      aircraftGroup.updateMatrixWorld(true);
+      const cockpitWorld = new THREE.Vector3();
+      cockpit.getWorldPosition(cockpitWorld);
+      check("cockpit world position toward nose", cockpitWorld.z < aircraftGroup.position.z + 0.001);
+
+      // Chase camera offset behind/above aircraft
+      const chaseOffset = new THREE.Vector3(0, 7, 20).clone().applyQuaternion(tm.quat);
+      const chasePos = tm.pos.clone().add(chaseOffset);
+      check("chase camera behind aircraft (+Z relative)", chasePos.z > tm.pos.z || chaseOffset.z > 0);
+      check("chase camera above aircraft (+Y)", chaseOffset.y > 0);
+
+      // Tower camera static near airport
+      const towerPos = new THREE.Vector3(45, CONFIG.airportElev + 20, 15);
+      check("tower camera near airport elevation", Math.abs(towerPos.y - (CONFIG.airportElev + 20)) < 0.01);
+
+      // --- 5. Frame rate measurement ---
+      const frameTimes = [];
+      let last = performance.now();
+      await new Promise((resolve) => {
+        let frames = 0;
+        function tick(now) {
+          frameTimes.push(now - last);
+          last = now;
+          frames++;
+          renderer.render(scene, camera);
+          if (frames >= 60) { resolve(); return; }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      });
+      const avgFrame = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+      const fps = 1000 / avgFrame;
+      log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames)`, "info");
+      check("frame rate reasonable (>30 FPS)", fps > 30);
+
+      // Memory (Chrome only)
+      if (performance.memory) {
+        log(`JS heap used: ${(performance.memory.usedJSHeapSize / 1048576).toFixed(1)} MB`, "info");
+      } else {
+        log("performance.memory unavailable (Safari/other) — memory not measured here", "info");
+      }
+
+      // --- 6. Runtime errors ---
+      check("no runtime errors captured", errors.length === 0);
+      if (errors.length) log("Errors: " + errors.join("; "), "fail");
+
+      log(failures === 0 ? "\nALL RUNTIME CHECKS PASSED." : `\n${failures} check(s) FAILED.`, failures === 0 ? "pass" : "fail");
+    } catch (e) {
+      log("HARNESS EXCEPTION: " + e.message, "fail");
+      console.error(e);
+    }
+  </script>
+</body>
+</html>

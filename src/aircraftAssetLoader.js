@@ -1,0 +1,200 @@
+import * as THREE from "three";
+import { GLTFLoader } from "../vendor/jsm/loaders/GLTFLoader.js";
+
+// ---------------------------------------------------------------------------
+// Aircraft coordinate system (shared by the visual model and FlightModel).
+//
+//   Forward (nose)  : local -Z   — matches FlightModel.forward() = (0,0,-1)
+//   Right wing      : local +X
+//   Up              : local +Y
+//   Units           : meters (real-world scale)
+//   Origin          : fuselage center / center of gravity
+//
+// Every aircraft GLB must be authored or corrected to this frame. The loader
+// applies an orientation quaternion + scale so mismatched source models are
+// aligned without touching physics.
+// ---------------------------------------------------------------------------
+export const AIRCRAFT_COORD = {
+  forward: new THREE.Vector3(0, 0, -1),
+  right: new THREE.Vector3(1, 0, 0),
+  up: new THREE.Vector3(0, 1, 0),
+  units: "meters",
+  origin: "fuselage_center",
+};
+
+// ---------------------------------------------------------------------------
+// Registry of aircraft assets. Each entry describes one aircraft model.
+//
+// GLB paths point to externally sourced, properly licensed models. When no
+// production asset exists, `glb` paths are null and the loader returns a
+// clearly-marked placeholder result (NOT a production model).
+//
+// `parts` maps logical roles to candidate node names found in the GLB scene
+// graph. Names are matched case-insensitively against node names.
+// ---------------------------------------------------------------------------
+export const AIRCRAFT_MODELS = {
+  cessna172: {
+    id: "cessna172",
+    name: "Cessna 172 Skyhawk",
+    // Licensing status — derived from the FlightGear c172 model repository.
+    // GPL-2.0; attribution to FlightGear contributors is required on redistribution.
+    license: "GPL-2.0 — FlightGear c172 model (2024.2.0 branch), attribution required",
+    // Real published dimensions for validation (meters).
+    dimensions: { span: 10.97, length: 8.28, height: 2.75 },
+    // Production asset: official FlightGear c172 GLTF (single LOD variant).
+    glb: { high: "assets/c172/c172-common.gltf", medium: null, low: null },
+    // Orientation correction.
+    // The loaded GLTF scene is authored as length=X, span=Y, height=Z with the
+    // nose at -X (propeller/spinner/nose gear all at negative X). To align to
+    // AIRCRAFT_COORD (nose=-Z, right wing=+X, up=+Y) we apply the cyclic axis
+    // permutation e_x->e_z, e_y->e_x, e_z->e_y (a 120-degree rotation about
+    // the (1,1,1) axis). Verified against the resulting bounding box below.
+    orientation: new THREE.Quaternion(-0.5, -0.5, -0.5, 0.5),
+    // Source geometry is already in metres, so no rescaling is needed.
+    scale: 1.0,
+    // Animated part roles matched by node name (case-insensitive).
+    parts: {
+      propeller: ["prop", "propeller", "spinner"],
+      aileronL: ["leftaileron", "aileron_l", "aileron_left"],
+      aileronR: ["rightaileron", "aileron_r", "aileron_right"],
+      elevator: ["elevator", "elevatorleft", "elevatorright", "elevatortrim"],
+      rudder: ["rudder", "rudder_1"],
+      gearL: ["LeftWheel", "gear_left", "gear_l"],
+      gearR: ["RightWheel", "gear_right", "gear_r"],
+      gearNose: ["NoseWheel", "gear_nose", "gear_n"],
+      cockpit: ["cockpit", "cockpit_anchor"],
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// AircraftAssetLoader: loads GLB/GLTF aircraft models, applies scale/orientation,
+// resolves animated parts, cockpit/exterior camera anchors, animation clips,
+// and LOD variants. Keeps the visual model independent of flight physics.
+// ---------------------------------------------------------------------------
+export class AircraftAssetLoader {
+  constructor() {
+    this.loader = new GLTFLoader();
+    this.cache = new Map();
+  }
+
+  // Load an aircraft model. Returns { ok, scene, parts, cockpitAnchor, animations }
+  // or { ok:false, reason, placeholder:true } when no production asset exists.
+  async load(modelId, quality = "high") {
+    const model = AIRCRAFT_MODELS[modelId];
+    if (!model) throw new Error(`Unknown aircraft model: ${modelId}`);
+
+    const path = model.glb[quality];
+    if (!path) {
+      return {
+        ok: false,
+        placeholder: true,
+        reason: `No production GLB for '${modelId}' at quality '${quality}'. ` +
+                `License status: ${model.license}. A proper asset must be sourced ` +
+                `or modeled before this aircraft is production-quality.`,
+        model,
+      };
+    }
+
+    const cacheKey = `${modelId}:${quality}`;
+    if (this.cache.has(cacheKey)) return this.cache.get(cacheKey);
+
+    const gltf = await this.loader.loadAsync(path);
+    const scene = gltf.scene;
+
+    // Orientation correction + scale live on the INNER scene node. The outer
+    // root group is what main.js drives with the physics transform
+    // (position/quaternion), so copying model.quat onto the root never clobbers
+    // the orientation correction. This keeps the visual model aligned to
+    // AIRCRAFT_COORD regardless of the aircraft's attitude.
+    scene.quaternion.copy(model.orientation);
+    scene.scale.setScalar(model.scale);
+
+    // Resolve animated parts by name convention (inside the oriented scene).
+    const parts = this._findParts(scene, model.parts);
+
+    // Cockpit camera anchor: always a fresh anchor in the ROOT (target-frame)
+    // local space toward the nose (-Z). Using a fresh anchor (not a reparented
+    // GLB node) avoids dropping the orientation when main.js adds it to the
+    // root group, and keeps the cockpit camera out of the fuselage interior.
+    const cockpitAnchor = this._defaultCockpitAnchor(model);
+
+    // Animation clips for rigged models (propeller spin, gear retract, etc.).
+    const animations = gltf.animations || [];
+
+    // Validate real-world scale against published dimensions and warn on mismatch.
+    const box = new THREE.Box3().setFromObject(scene);
+    const size = box.getSize(new THREE.Vector3());
+    const scaleOk = this._validateScale(size, model);
+    if (!scaleOk) {
+      console.warn(
+        `[SkyHaul] Aircraft '${model.id}' scale mismatch: computed span ${size.x.toFixed(2)} m, ` +
+        `length ${size.z.toFixed(2)} m vs published ${model.dimensions.span} m / ${model.dimensions.length} m.`
+      );
+    }
+
+    // Root group carries the physics transform; inner scene keeps orientation.
+    const root = new THREE.Group();
+    root.name = "aircraft_root";
+    root.add(scene);
+
+    const result = {
+      ok: true,
+      scene,
+      root,
+      parts,
+      cockpitAnchor,
+      animations,
+      model,
+      size,
+      scaleOk,
+    };
+    this.cache.set(cacheKey, result);
+    return result;
+  }
+
+  // Resolve animated parts by node name, case-insensitively. getObjectByName
+  // is case-sensitive, so we build a lowercase name -> node map instead.
+  _findParts(scene, partNames) {
+    const byName = new Map();
+    scene.traverse((node) => {
+      const key = node.name.toLowerCase();
+      if (!byName.has(key)) byName.set(key, node);
+    });
+
+    const found = {};
+    for (const [role, names] of Object.entries(partNames)) {
+      let node = null;
+      for (const n of names) {
+        node = byName.get(n.toLowerCase());
+        if (node) break;
+      }
+      found[role] = node;
+    }
+    return found;
+  }
+
+  // Default cockpit anchor when the GLB has no cockpit node: slightly above and
+  // forward of the fuselage center, toward the nose (-Z), derived from published length.
+  _defaultCockpitAnchor(model) {
+    const anchor = new THREE.Object3D();
+    const length = model.dimensions?.length ?? 8.0;
+    anchor.position.set(0, 0.55, -length * 0.2);
+    return anchor;
+  }
+
+  // Validate real-world scale against published dimensions.
+  _validateScale(size, model) {
+    const dims = model.dimensions;
+    return Math.abs(size.x - dims.span) < 0.5 && Math.abs(size.z - dims.length) < 0.5;
+  }
+
+  // Load all LOD variants for a model (high/medium/low).
+  async loadAll(modelId) {
+    const out = {};
+    for (const quality of ["high", "medium", "low"]) {
+      out[quality] = await this.load(modelId, quality);
+    }
+    return out;
+  }
+}

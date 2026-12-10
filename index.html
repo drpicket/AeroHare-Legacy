@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SkyHaul — Lightweight Flight Simulator</title>
+<style>
+  :root {
+    --panel-bg: rgba(10, 15, 20, 0.72);
+    --panel-border: rgba(120, 200, 255, 0.35);
+    --accent: #6cd0ff;
+    --text: #e8f4ff;
+    --warn: #ff5555;
+    --ok: #59d982;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: "Segoe UI", Arial, sans-serif; }
+  canvas { display: block; }
+
+  .overlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(4, 8, 14, 0.82); backdrop-filter: blur(6px); z-index: 20;
+  }
+  .overlay.hidden { display: none; }
+  .panel {
+    width: min(560px, 92vw); background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 12px; padding: 28px 32px; color: var(--text); box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+  }
+  .panel h1 { font-size: 34px; letter-spacing: 2px; color: var(--accent); margin-bottom: 6px; }
+  .panel h2 { font-size: 22px; color: var(--accent); margin-bottom: 14px; }
+  .panel p.sub { color: #9ab; margin-bottom: 18px; font-size: 13px; }
+  .btn {
+    display: inline-block; background: linear-gradient(#1b3a55, #12293f); color: var(--text);
+    border: 1px solid var(--panel-border); border-radius: 8px; padding: 10px 22px; font-size: 15px;
+    cursor: pointer; margin: 6px 6px 6px 0; transition: filter 0.15s ease;
+  }
+  .btn:hover { filter: brightness(1.35); }
+  .controls-grid { display: grid; grid-template-columns: auto auto; gap: 6px 16px; font-size: 13px; margin: 14px 0; }
+  .controls-grid .key { color: var(--accent); font-weight: 600; font-family: Consolas, monospace; }
+  .sens-row { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 13px; }
+  .sens-row input { width: 180px; }
+  .status { font-size: 13px; color: #9ab; margin-top: 10px; }
+
+  /* HUD */
+  #hud {
+    position: absolute; left: 16px; bottom: 16px; z-index: 10; color: var(--text);
+    background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 10px;
+    padding: 12px 16px; font-family: Consolas, "Courier New", monospace; font-size: 13px;
+    min-width: 260px; user-select: none;
+  }
+  #hud.hidden { display: none; }
+  .hud-row { display: flex; justify-content: space-between; gap: 18px; padding: 2px 0; }
+  .hud-row .label { color: #8fb; }
+  .hud-row .value { color: var(--accent); font-weight: 700; }
+  #throttle-bar-wrap { width: 100%; height: 10px; background: #123; border-radius: 5px; margin-top: 8px; overflow: hidden; }
+  #throttle-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #2a7dbb, #6cd0ff); transition: width 0.05s linear; }
+  #stall-warning {
+    position: absolute; top: 12%; left: 50%; transform: translateX(-50%); z-index: 11;
+    color: var(--warn); font-weight: 700; font-size: 22px; letter-spacing: 2px; text-shadow: 0 0 8px #000;
+    display: none; user-select: none;
+  }
+  #toast {
+    position: absolute; top: 12%; left: 50%; transform: translateX(-50%); z-index: 11;
+    color: var(--ok); font-size: 18px; text-shadow: 0 0 8px #000; opacity: 0; transition: opacity 0.4s ease;
+    user-select: none; pointer-events: none;
+  }
+  #camera-label {
+    position: absolute; top: 12px; right: 16px; z-index: 10; color: #9ab; font-size: 12px;
+    background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 6px; padding: 6px 10px;
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+  <div id="hud" class="hidden">
+    <div class="hud-row"><span class="label">AIRSPEED</span><span class="value" id="hud-airspeed">0 kt</span></div>
+    <div class="hud-row"><span class="label">ALTITUDE</span><span class="value" id="hud-altitude">0 m</span></div>
+    <div class="hud-row"><span class="label">HEADING</span><span class="value" id="hud-heading">000°</span></div>
+    <div class="hud-row"><span class="label">V/S</span><span class="value" id="hud-vspeed">0.0 m/s</span></div>
+    <div class="hud-row"><span class="label">THROTTLE</span><span class="value" id="hud-throttle">0%</span></div>
+    <div id="throttle-bar-wrap"><div id="throttle-bar"></div></div>
+  </div>
+
+  <div id="camera-label">Camera: Chase (press C to switch)</div>
+  <div id="stall-warning">STALL</div>
+  <div id="toast"></div>
+
+  <!-- Main menu -->
+  <div id="menu-overlay" class="overlay">
+    <div class="panel">
+      <h1>SKYHAUL</h1>
+      <p class="sub">A lightweight browser-based flight simulator. Press Start, then hold Shift to add throttle and pull back (S) to take off.</p>
+      <div class="btn" id="btn-start">Start Flight</div>
+      <div class="btn" id="btn-reset-menu">Reset Aircraft</div>
+      <div class="sens-row">
+        <label for="sens-slider">Control sensitivity</label>
+        <input type="range" id="sens-slider" min="0.3" max="2.0" step="0.1" value="1.0">
+        <span id="sens-value">1.0</span>
+      </div>
+      <div class="controls-grid">
+        <span class="key">W / S</span><span>Pitch down / pitch up</span>
+        <span class="key">A / D</span><span>Roll left / roll right</span>
+        <span class="key">Q / E</span><span>Yaw left / yaw right</span>
+        <span class="key">Arrow keys</span><span>Alternative pitch &amp; roll</span>
+        <span class="key">Shift / Ctrl</span><span>Throttle up / down</span>
+        <span class="key">Space</span><span>Brakes</span>
+        <span class="key">C</span><span>Switch camera</span>
+        <span class="key">R</span><span>Reset aircraft</span>
+        <span class="key">Esc / P</span><span>Pause</span>
+      </div>
+      <div class="status" id="menu-status">Ready — Three.js r160, local vendor build.</div>
+    </div>
+  </div>
+
+  <!-- Pause menu -->
+  <div id="pause-overlay" class="overlay hidden">
+    <div class="panel">
+      <h2>Paused</h2>
+      <div class="btn" id="btn-resume">Resume</div>
+      <div class="btn" id="btn-restart">Restart Flight</div>
+      <div class="btn" id="btn-menu">Main Menu</div>
+      <div class="sens-row">
+        <label for="sens-slider-pause">Control sensitivity</label>
+        <input type="range" id="sens-slider-pause" min="0.3" max="2.0" step="0.1" value="1.0">
+        <span id="sens-value-pause">1.0</span>
+      </div>
+      <p class="sub">Controls: W/S pitch, A/D roll, Q/E yaw, arrows alt pitch/roll, Shift/Ctrl throttle, Space brakes, C camera, R reset.</p>
+    </div>
+  </div>
+
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js" } }
+  </script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
