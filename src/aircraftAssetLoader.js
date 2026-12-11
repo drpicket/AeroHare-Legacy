@@ -24,6 +24,37 @@ export const AIRCRAFT_COORD = {
 };
 
 // ---------------------------------------------------------------------------
+// Seated pilot-eye offset relative to seat-mount rails. Documented
+// anthropometric approximation (not derived from model geometry):
+//   0.73 m above the seat rails (floor-level seated eye height)
+//   0.27 m forward toward the instrument panel
+export const SEAT_EYE_HEIGHT_ABOVE_RAILS = 0.73;
+export const SEAT_EYE_FORWARD_OFFSET = 0.27;
+
+// Pure helper: derive the cockpit camera anchor (pilot eye position) from seat-
+// mount centers expressed in the oriented root frame. Returns a fresh
+// Object3D with identity rotation so main.js can orient it with the aircraft
+// quaternion; the camera looks along local -Z toward the instrument panel.
+// Returns null when no seats are supplied.
+export function cockpitAnchorFromSeatCenters(seatCenters) {
+  if (!seatCenters || seatCenters.length === 0) return null;
+  // Front seat row: seats closest to the nose (smallest world z). Rear seats
+  // are excluded by a 0.5 m depth gate.
+  const frontZ = Math.min(...seatCenters.map((c) => c.z));
+  const frontRow = seatCenters.filter((c) => c.z - frontZ < 0.5);
+  // Left seat: smallest world x (right wing is +X per AIRCRAFT_COORD).
+  const leftSeat = frontRow.reduce((a, b) => (b.x < a.x ? b : a));
+  const anchor = new THREE.Object3D();
+  anchor.name = "cockpit_anchor";
+  anchor.position.set(
+    leftSeat.x,
+    leftSeat.y + SEAT_EYE_HEIGHT_ABOVE_RAILS,
+    leftSeat.z - SEAT_EYE_FORWARD_OFFSET
+  );
+  return anchor;
+}
+
+// ---------------------------------------------------------------------------
 // Registry of aircraft assets. Each entry describes one aircraft model.
 //
 // GLB paths point to externally sourced, properly licensed models. When no
@@ -131,11 +162,11 @@ export class AircraftAssetLoader {
       }
     }
 
-    // Cockpit camera anchor: always a fresh anchor in the ROOT (target-frame)
-    // local space toward the nose (-Z). Using a fresh anchor (not a reparented
-    // GLB node) avoids dropping the orientation when main.js adds it to the
-    // root group, and keeps the cockpit camera out of the fuselage interior.
-    const cockpitAnchor = this._defaultCockpitAnchor(model);
+    // Cockpit camera anchor: geometry-derived pilot eye position from SeatMounts
+    // (see _cockpitAnchor). Always a fresh anchor in the ROOT (target-frame)
+    // local space; main.js orients it with the aircraft quaternion, so the view
+    // looks forward toward the instrument panel and windshield.
+    const cockpitAnchor = this._cockpitAnchor(model, scene);
 
     // Animation clips for rigged models (propeller spin, gear retract, etc.).
     const animations = gltf.animations || [];
@@ -190,6 +221,30 @@ export class AircraftAssetLoader {
       found[role] = node;
     }
     return found;
+  }
+
+  // Cockpit camera anchor derived from SeatMounts geometry: pilot eye position
+  // above the left-seat mount rails, offset forward toward the instrument panel.
+  // Falls back to the published-dimensions heuristic when no seat nodes exist.
+  _cockpitAnchor(model, scene) {
+    scene.updateMatrixWorld(true);
+    const seatCenters = [];
+    scene.traverse((node) => {
+      if (!node.geometry || !/seatmounts/i.test(node.name)) return;
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      const center = new THREE.Vector3();
+      node.geometry.boundingBox.getCenter(center);
+      center.applyMatrix4(node.matrixWorld);
+      seatCenters.push(center);
+    });
+    const anchor = cockpitAnchorFromSeatCenters(seatCenters);
+    if (!anchor) {
+      console.warn(
+        `[SkyHaul] Aircraft '${model.id}': no SeatMounts nodes found; ` +
+        "using default cockpit anchor heuristic.");
+      return this._defaultCockpitAnchor(model);
+    }
+    return anchor;
   }
 
   // Default cockpit anchor when the GLB has no cockpit node: slightly above and

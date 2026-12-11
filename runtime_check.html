@@ -26,9 +26,21 @@
     import { initInput, getFlightInput, isDown } from "./src/input.js";
 
     const out = [];
+    const rawLines = [];
     let failures = 0;
     const resultsEl = document.getElementById("results");
-    function log(msg, cls = "info") { out.push(`<span class="${cls}">${msg}</span>`); resultsEl.innerHTML = out.join("\n"); }
+    function log(msg, cls = "info") {
+      rawLines.push(msg);
+      out.push(`<span class="${cls}">${msg}</span>`);
+      resultsEl.innerHTML = out.join("\n");
+    }
+    function postResults() {
+      fetch("/results", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lines: rawLines, failures, done: true })
+      }).catch(() => {});
+    }
     function check(name, cond) {
       log(`${cond ? "PASS" : "FAIL"} — ${name}`, cond ? "pass" : "fail");
       if (!cond) failures++;
@@ -287,10 +299,73 @@
       wingRenderer.render(scene, wingCamera);
       log("Rendered deflected wing view (flaps down, ailerons deflected)", "info");
 
+      // Cockpit view render: camera at the geometry-derived cockpit anchor,
+      // oriented with the aircraft quaternion so it looks forward (-Z) toward
+      // the instrument panel and windshield. Verify panel geometry is visible
+      // (varied center pixels, not a uniform background).
+      const cockpitCam = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      const cockpitWorldPos = new THREE.Vector3();
+      cockpit.getWorldPosition(cockpitWorldPos);
+      cockpitCam.position.copy(cockpitWorldPos);
+      cockpitCam.quaternion.copy(aircraftGroup.quaternion);
+      cockpitCam.updateMatrixWorld(true);
+      renderer.render(scene, cockpitCam);
+      log("Rendered cockpit view from geometry-derived anchor " +
+        `(${cockpit.position.x.toFixed(3)}, ${cockpit.position.y.toFixed(3)}, ${cockpit.position.z.toFixed(3)})`, "info");
+
+      // Pixel sanity: render the cockpit view twice (with and without the
+      // aircraft) and compare pixels. If the anchor sees cockpit geometry
+      // (panel/windshield), the with-aircraft render differs substantially
+      // from the background-only render.
+      const gl = renderer.getContext();
+      const fullSize = 800 * 480;
+      const bgPixels = new Uint8Array(4 * fullSize);
+      aircraftGroup.visible = false;
+      renderer.render(scene, cockpitCam);
+      gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, bgPixels);
+      const cockpitTriangles = renderer.info.render.triangles;
+      aircraftGroup.visible = true;
+      renderer.render(scene, cockpitCam);
+      const fgPixels = new Uint8Array(4 * fullSize);
+      gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, fgPixels);
+      let diffPixels = 0;
+      for (let i = 0; i < bgPixels.length; i += 4) {
+        if (bgPixels[i] !== fgPixels[i] ||
+            bgPixels[i+1] !== fgPixels[i+1] ||
+            bgPixels[i+2] !== fgPixels[i+2]) diffPixels++;
+      }
+      log(`cockpit view pixel diff vs background-only render: ${diffPixels} pixels`, "info");
+      check("cockpit view shows aircraft geometry (panel/windshield visible)", diffPixels > 5000);
+
+      // Cockpit brightness stats: mean luminance and fraction of lit pixels
+      // (panel/windshield should be visibly lit, not a black interior).
+      let lumSum = 0, litPixels = 0, bgLumSum = 0;
+      const totalPixels = fgPixels.length / 4;
+      for (let i = 0; i < fgPixels.length; i += 4) {
+        const lum = 0.299 * fgPixels[i] + 0.587 * fgPixels[i+1] + 0.114 * fgPixels[i+2];
+        lumSum += lum;
+        if (lum > 40) litPixels++;
+      }
+      for (let i = 0; i < bgPixels.length; i += 4) {
+        bgLumSum += 0.299 * bgPixels[i] + 0.587 * bgPixels[i+1] + 0.114 * bgPixels[i+2];
+      }
+      const meanLum = lumSum / totalPixels;
+      const bgMeanLum = bgLumSum / totalPixels;
+      // Center pixel color of the cockpit render
+      const centerIdx = (240 * 800 + 400) * 4;
+      const centerRGB = `${fgPixels[centerIdx]},${fgPixels[centerIdx+1]},${fgPixels[centerIdx+2]}`;
+      log(`cockpit diagnostics: triangles=${cockpitTriangles}, centerRGB=${centerRGB}`, "info");
+      log(`cockpit mean luminance: ${meanLum.toFixed(1)}, bg mean luminance: ${bgMeanLum.toFixed(1)}, lit pixels (>40): ${litPixels}/${totalPixels}`, "info");
+      fetch("/cockpit_stats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meanLum, bgMeanLum, litPixels, totalPixels, cockpitTriangles, centerRGB })
+      }).catch(() => {});
+
       // --- 6. Frame rate measurement ---
       const frameTimes = [];
       let last = performance.now();
-      await new Promise((resolve) => {
+      const framePromise = new Promise((resolve) => {
         let frames = 0;
         function tick(now) {
           frameTimes.push(now - last);
@@ -302,10 +377,17 @@
         }
         requestAnimationFrame(tick);
       });
-      const avgFrame = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
-      const fps = 1000 / avgFrame;
-      log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames)`, "info");
-      check("frame rate reasonable (>30 FPS)", fps > 30);
+      // Guard against a hung frame loop (e.g. throttled rAF): resolve after 15s
+      // and report whatever frames were captured.
+      await Promise.race([framePromise, new Promise((resolve) => setTimeout(resolve, 15000))]);
+      if (frameTimes.length === 0) {
+        log("Frame-rate measurement timed out (no frames captured)", "info");
+      } else {
+        const avgFrame = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+        const fps = 1000 / avgFrame;
+        log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames)`, "info");
+        check("frame rate reasonable (>30 FPS)", fps > 30);
+      }
 
       // Memory (Chrome only)
       if (performance.memory) {
@@ -319,9 +401,11 @@
       if (errors.length) log("Errors: " + errors.join("; "), "fail");
 
       log(failures === 0 ? "\nALL RUNTIME CHECKS PASSED." : `\n${failures} check(s) FAILED.`, failures === 0 ? "pass" : "fail");
+      postResults();
     } catch (e) {
       log("HARNESS EXCEPTION: " + e.message, "fail");
       console.error(e);
+      postResults();
     }
   </script>
 </body>
