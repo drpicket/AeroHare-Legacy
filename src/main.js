@@ -86,6 +86,35 @@ function smoothstep(t) {
   return t * t * (3 - 2 * t);
 }
 
+// ---------------------------------------------------------------------------
+// Cockpit view pitch handling (presentation only; physics untouched).
+//
+// The cockpit camera tracks aircraft yaw and roll rigidly, but aircraft pitch
+// is scaled (COCKPIT_PITCH_SCALE) and exponentially smoothed so hard pitch
+// inputs do not produce excessive or unstable view motion. A small constant
+// look-down offset points the view toward the instrument panel. Documented
+// simplification: the cockpit view does not pitch rigidly with the airframe.
+// ---------------------------------------------------------------------------
+const COCKPIT_PITCH_SCALE = 0.8;      // fraction of aircraft pitch applied
+const COCKPIT_LOOK_DOWN_RAD = 0.04;   // ~2.3 deg constant look-down toward panel
+const COCKPIT_PITCH_RATE = 8;        // exponential smoothing rate (1/s)
+let cockpitPitch = 0;
+
+// ---------------------------------------------------------------------------
+// Reusable per-frame temporaries — camera and visual updates must not allocate
+// vectors/quaternions each frame (GC pressure). All are module-level.
+const _forward = new THREE.Vector3();
+const _targetPos = new THREE.Vector3();
+const _targetQuat = new THREE.Quaternion();
+const _chaseOffset = new THREE.Vector3();
+const _chaseLook = new THREE.Vector3();
+const _pitchFixQuat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _axisX = new THREE.Vector3(1, 0, 0); // aircraft right-wing axis = pitch axis
+const _sunOffset = new THREE.Vector3(50, 45, -60);
+let _sunLight = null;   // cached directional (shadow) light after first lookup
+let _skyNode = null; // cached after first lookup
+
 // Reusable orientation helper: quaternion that looks from `pos` toward `target`.
 // Must use a Camera (not a plain Object3D): Object3D.lookAt points local +Z at
 // the target, but a camera's forward axis is -Z, so copying an Object3D
@@ -113,6 +142,7 @@ function resetFlight() {
   chaseReady = false; // re-initialize chase camera tracking on the next frame
   camReady = false;   // snap camera to the aircraft next frame (no transition)
   transActive = false;
+  cockpitPitch = 0;   // reset cockpit pitch smoothing
   hud.toast("Aircraft reset — positioned on the runway.", 3);
   if (paused) { paused = false; ui.hidePause(); }
 }
@@ -213,67 +243,75 @@ function updateAircraftVisuals(dt) {
     pivot.rotation.x = (1 - gearExtend) * 1.4; // fold wheels up when retracted
   }
 
-  // Shadow camera follows the aircraft
-  const sunDir = env.group.children.find(
-    (c) => c.isDirectionalLight
-  );
-  if (sunDir) {
-    sunDir.position.copy(model.pos).add(new THREE.Vector3(50, 45, -60));
-    sunDir.target.position.copy(model.pos);
-    sunDir.target.updateMatrixWorld();
+  // Shadow camera follows the aircraft (no per-frame allocations)
+  if (!_sunLight) {
+    _sunLight = env.group.children.find((c) => c.isDirectionalLight) || null;
+  }
+  if (_sunLight) {
+    _sunLight.position.copy(model.pos).add(_sunOffset);
+    _sunLight.target.position.copy(model.pos);
+    _sunLight.target.updateMatrixWorld();
   }
 
-  // Sky follows the camera so the dome is always centered
-  const sky = scene.getObjectByName("sky");
-  if (sky) sky.position.copy(camera.position);
+  // Sky follows the camera so the dome is always centered (lookup cached)
+  if (_skyNode === null) _skyNode = scene.getObjectByName("sky");
+  if (_skyNode) _skyNode.position.copy(camera.position);
 }
 
 function updateCamera(dt) {
   const mode = CAMERA_MODES[cameraModeIndex];
-  const f = model.forward().clone();
+  // model.forward() returns a shared vector; copy into the reusable temporary
+  // instead of cloning (no per-frame allocation).
+  _forward.copy(model.forward());
 
-  // Target transform for the current camera mode
-  const targetPos = new THREE.Vector3();
-  const targetQuat = new THREE.Quaternion();
-
+  // Target transform for the current camera mode (reused temporaries)
   if (mode === "cockpit") {
-    cockpitCamera.getWorldPosition(targetPos);
-    targetQuat.copy(aircraftGroup.quaternion);
+    cockpitCamera.getWorldPosition(_targetPos);
+    // Aircraft pitch is the rotation about the aircraft's local X axis. With
+    // Euler order "YXZ": y = yaw, x = pitch, z = roll.
+    _euler.setFromQuaternion(aircraftGroup.quaternion, "YXZ");
+    const aircraftPitch = _euler.x;
+    const targetPitch = aircraftPitch * COCKPIT_PITCH_SCALE - COCKPIT_LOOK_DOWN_RAD;
+    cockpitPitch += (targetPitch - cockpitPitch) * (1 - Math.exp(-COCKPIT_PITCH_RATE * dt));
+    // Replace aircraft pitch with the smoothed cockpit pitch about local X:
+    // undo aircraft pitch, apply cockpit pitch (object-local rotation).
+    _pitchFixQuat.setFromAxisAngle(_axisX, cockpitPitch - aircraftPitch);
+    _targetQuat.copy(aircraftGroup.quaternion).multiply(_pitchFixQuat);
   } else if (mode === "chase") {
-    const offset = chaseOffset.clone().applyQuaternion(model.quat);
-    const chaseTarget = model.pos.clone().add(offset);
+    _chaseOffset.copy(chaseOffset).applyQuaternion(model.quat);
+    _chaseLook.copy(model.pos).add(_chaseOffset);
     if (!chaseReady) {
-      chasePos.copy(chaseTarget);
+      chasePos.copy(_chaseLook);
       chaseReady = true;
     } else {
-      chasePos.lerp(chaseTarget, 1 - Math.exp(-5 * dt));
+      chasePos.lerp(_chaseLook, 1 - Math.exp(-5 * dt));
     }
-    targetPos.copy(chasePos);
-    targetQuat.copy(lookAtQuat(targetPos, model.pos.clone().addScaledVector(f, 12)));
+    _targetPos.copy(chasePos);
+    _targetQuat.copy(lookAtQuat(_targetPos, _chaseLook.addScaledVector(_forward, 12)));
   } else {
     // Tower view: static position near the airport looking at the aircraft
-    targetPos.set(45, CONFIG.airportElev + 20, 15);
-    targetQuat.copy(lookAtQuat(targetPos, model.pos));
+    _targetPos.set(45, CONFIG.airportElev + 20, 15);
+    _targetQuat.copy(lookAtQuat(_targetPos, model.pos));
   }
 
   // Ease the camera toward the target so mode switches are smooth, not abrupt
   if (!camReady) {
-    camPos.copy(targetPos);
-    camQuat.copy(targetQuat);
+    camPos.copy(_targetPos);
+    camQuat.copy(_targetQuat);
     camReady = true;
   } else if (transActive) {
     const ease = smoothstep(transProgress);
-    camPos.copy(transFromPos).lerp(targetPos, ease);
-    camQuat.copy(transFromQuat).slerp(targetQuat, ease);
+    camPos.copy(transFromPos).lerp(_targetPos, ease);
+    camQuat.copy(transFromQuat).slerp(_targetQuat, ease);
     transProgress += dt / TRANSITION_TIME;
     if (transProgress >= 1) {
       transActive = false;
-      camPos.copy(targetPos);
-      camQuat.copy(targetQuat);
+      camPos.copy(_targetPos);
+      camQuat.copy(_targetQuat);
     }
   } else {
-    camPos.copy(targetPos);
-    camQuat.copy(targetQuat);
+    camPos.copy(_targetPos);
+    camQuat.copy(_targetQuat);
   }
 
   camera.position.copy(camPos);

@@ -453,6 +453,49 @@
         body: JSON.stringify({ meanLum, bgMeanLum, litPixels, totalPixels, cockpitTriangles, centerRGB })
       }).catch(() => {});
 
+      // --- 5b. Camera mode validation: cockpit (with Phase 2.3 pitch offset),
+      // chase, and tower. Renders each mode and measures lit-pixel ratio. ---
+      const modeCam = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      function renderLitRatio(cam) {
+        renderer.render(scene, cam);
+        const px = new Uint8Array(4 * fullSize);
+        gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let lit = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          if (lum > 40) lit++;
+        }
+        return lit / fullSize;
+      }
+
+      // Cockpit with the Phase 2.3 pitch offset: aircraft pitch on ground = 0,
+      // so cockpit pitch target = 0 * 0.8 - 0.04 = -0.04 rad (look-down).
+      const pitchOffsetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.04);
+      modeCam.position.copy(cockpitWorldPos);
+      modeCam.quaternion.copy(aircraftGroup.quaternion).multiply(pitchOffsetQuat);
+      modeCam.updateMatrixWorld(true);
+      const cockpitRatio = renderLitRatio(modeCam);
+      log(`cockpit camera (with pitch offset): lit ratio=${(cockpitRatio * 100).toFixed(1)}%`, "info");
+      check("cockpit camera lit pixels >= 40% (pitch offset)", cockpitRatio >= 0.40);
+
+      // Chase camera: offset behind/above aircraft, looking at the aircraft
+      const chaseOff = new THREE.Vector3(0, 7, 20).applyQuaternion(aircraftGroup.quaternion);
+      modeCam.position.copy(aircraftGroup.position).add(chaseOff);
+      const aircraftFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(aircraftGroup.quaternion);
+      modeCam.lookAt(new THREE.Vector3().copy(aircraftGroup.position).addScaledVector(aircraftFwd, 12));
+      modeCam.updateMatrixWorld(true);
+      const chaseRatio = renderLitRatio(modeCam);
+      log(`chase camera: lit ratio=${(chaseRatio * 100).toFixed(1)}%`, "info");
+      check("chase camera renders scene (lit ratio >= 20%)", chaseRatio >= 0.20);
+
+      // Tower camera: static near airport, looking at the aircraft
+      modeCam.position.set(45, CONFIG.airportElev + 20, 15);
+      modeCam.lookAt(aircraftGroup.position);
+      modeCam.updateMatrixWorld(true);
+      const towerRatio = renderLitRatio(modeCam);
+      log(`tower camera: lit ratio=${(towerRatio * 100).toFixed(1)}%`, "info");
+      check("tower camera renders scene (lit ratio >= 20%)", towerRatio >= 0.20);
+
       // --- 6. Frame rate measurement ---
       const frameTimes = [];
       let last = performance.now();
@@ -468,15 +511,26 @@
         }
         requestAnimationFrame(tick);
       });
-      // Guard against a hung frame loop (e.g. throttled rAF): resolve after 15s
-      // and report whatever frames were captured.
-      await Promise.race([framePromise, new Promise((resolve) => setTimeout(resolve, 15000))]);
+      // Guard against a hung frame loop (e.g. throttled/backgrounded tab):
+      // resolve after 20s and report whatever frames were captured.
+      await Promise.race([framePromise, new Promise((resolve) => setTimeout(resolve, 20000))]);
       if (frameTimes.length === 0) {
-        log("Frame-rate measurement timed out (no frames captured)", "info");
+        // rAF never fired (backgrounded/throttled tab). Report the environment
+        // and fall back to synchronous render throughput. This is NOT browser
+        // FPS — performance must not be claimed as verified from this fallback.
+        log(`Frame-rate measurement: no rAF frames captured (visibilityState=${document.visibilityState}, UA=${navigator.userAgent.slice(0, 100)})`, "info");
+        const renderTimes = [];
+        for (let i = 0; i < 30; i++) {
+          const t0 = performance.now();
+          renderer.render(scene, camera);
+          renderTimes.push(performance.now() - t0);
+        }
+        const avgRender = renderTimes.reduce((a, b) => a + b, 0) / renderTimes.length;
+        log(`Fallback: synchronous render throughput ${(1000 / avgRender).toFixed(1)} renders/s (avg ${avgRender.toFixed(2)} ms/frame). Browser FPS NOT verified in this environment.`, "info");
       } else {
         const avgFrame = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
         const fps = 1000 / avgFrame;
-        log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames)`, "info");
+        log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames, visibilityState=${document.visibilityState})`, "info");
         check("frame rate reasonable (>30 FPS)", fps > 30);
       }
 
