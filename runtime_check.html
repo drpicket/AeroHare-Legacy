@@ -356,6 +356,97 @@
       const centerRGB = `${fgPixels[centerIdx]},${fgPixels[centerIdx+1]},${fgPixels[centerIdx+2]}`;
       log(`cockpit diagnostics: triangles=${cockpitTriangles}, centerRGB=${centerRGB}`, "info");
       log(`cockpit mean luminance: ${meanLum.toFixed(1)}, bg mean luminance: ${bgMeanLum.toFixed(1)}, lit pixels (>40): ${litPixels}/${totalPixels}`, "info");
+      // Phase 2.2: cockpit interior must be lit (black occlusion meshes hidden
+      // at load time), not a pitch-black view.
+      check("cockpit interior lit (mean luminance > 15)", meanLum > 15);
+      check("cockpit interior lit pixels (>40) >= 40% of view", litPixels >= totalPixels * 0.4);
+
+      // Phase 2.2 diagnostics: which meshes the cockpit camera actually sees.
+      // Raycast forward/up/left from the anchor and report hit mesh names and
+      // material colors, so a black interior can be traced to its source mesh.
+      const raycaster = new THREE.Raycaster();
+      const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cockpitCam.quaternion);
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(cockpitCam.quaternion);
+      const camLeft = new THREE.Vector3(-1, 0, 0).applyQuaternion(cockpitCam.quaternion);
+      for (const [label, dir] of [["forward", camDir], ["up", camUp], ["left", camLeft]]) {
+        raycaster.set(cockpitWorldPos, dir);
+        const hits = raycaster.intersectObject(aircraftGroup, true);
+        if (hits.length === 0) {
+          log(`cockpit ray ${label}: no hit`, "info");
+        } else {
+          const h = hits[0];
+          const mat = h.object.material;
+          const color = mat && mat.color ? `#${mat.color.getHex().toString(16).padStart(6, "0")}` : "none";
+          log(`cockpit ray ${label}: hit "${h.object.name}" material=${mat ? mat.type : "?"} color=${color} dist=${h.distance.toFixed(3)}`, "info");
+        }
+      }
+      // Meshes whose bounding box contains the cockpit anchor (interior meshes)
+      const interiorMeshes = [];
+      aircraftGroup.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry) return;
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        const bb = obj.geometry.boundingBox.clone();
+        bb.applyMatrix4(obj.matrixWorld);
+        if (bb.containsPoint(cockpitWorldPos)) {
+          const mat = obj.material;
+          interiorMeshes.push(`${obj.name} (${mat ? mat.type : "?"} ${mat && mat.color ? "#" + mat.color.getHex().toString(16).padStart(6, "0") : ""})`);
+        }
+      });
+      log(`cockpit interior meshes enclosing anchor: ${interiorMeshes.length ? interiorMeshes.join(", ") : "none"}`, "info");
+
+      // Phase 2.2 diagnostics 2: characterize panel_blocker (black mesh hit by
+      // the forward ray) and test whether hiding it restores cockpit luminance.
+      let blockerMesh = null;
+      aircraftGroup.traverse((obj) => {
+        if (obj.isMesh && obj.name.toLowerCase() === "panel_blocker") blockerMesh = obj;
+      });
+      if (blockerMesh) {
+        const bb = new THREE.Box3().setFromObject(blockerMesh);
+        const sz = bb.getSize(new THREE.Vector3());
+        const c = bb.getCenter(new THREE.Vector3());
+        log(`panel_blocker bbox size=${sz.x.toFixed(2)},${sz.y.toFixed(2)},${sz.z.toFixed(2)} center=${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)} visible=${blockerMesh.visible} alpha=${blockerMesh.material.opacity}`, "info");
+        // Render cockpit view with blocker hidden and measure luminance
+        const prevVisible = blockerMesh.visible;
+        blockerMesh.visible = false;
+        renderer.render(scene, cockpitCam);
+        const hiddenPixels = new Uint8Array(4 * fullSize);
+        gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, hiddenPixels);
+        let hiddenLum = 0, hiddenLit = 0;
+        for (let i = 0; i < hiddenPixels.length; i += 4) {
+          const lum = 0.299 * hiddenPixels[i] + 0.587 * hiddenPixels[i+1] + 0.114 * hiddenPixels[i+2];
+          hiddenLum += lum;
+          if (lum > 40) hiddenLit++;
+        }
+        log(`cockpit luminance with panel_blocker hidden: mean=${(hiddenLum/totalPixels).toFixed(1)}, lit=${hiddenLit}/${totalPixels}`, "info");
+        blockerMesh.visible = prevVisible;
+
+        // Also test sun_and_view_blocker (same blockers_mat black material)
+        let svbMesh = null;
+        aircraftGroup.traverse((obj) => {
+          if (obj.isMesh && obj.name.toLowerCase() === "sun_and_view_blocker") svbMesh = obj;
+        });
+        if (svbMesh) {
+          const bb = new THREE.Box3().setFromObject(svbMesh);
+          const sz = bb.getSize(new THREE.Vector3());
+          const c = bb.getCenter(new THREE.Vector3());
+          log(`sun_and_view_blocker bbox size=${sz.x.toFixed(2)},${sz.y.toFixed(2)},${sz.z.toFixed(2)} center=${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)}`, "info");
+          const prevVisible = svbMesh.visible;
+          svbMesh.visible = false;
+          renderer.render(scene, cockpitCam);
+          const hiddenPixels = new Uint8Array(4 * fullSize);
+          gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, hiddenPixels);
+          let hiddenLum = 0, hiddenLit = 0;
+          for (let i = 0; i < hiddenPixels.length; i += 4) {
+            const lum = 0.299 * hiddenPixels[i] + 0.587 * hiddenPixels[i+1] + 0.114 * hiddenPixels[i+2];
+            hiddenLum += lum;
+            if (lum > 40) hiddenLit++;
+          }
+          log(`cockpit luminance with sun_and_view_blocker hidden: mean=${(hiddenLum/totalPixels).toFixed(1)}, lit=${hiddenLit}/${totalPixels}`, "info");
+          svbMesh.visible = prevVisible;
+        }
+      } else {
+        log("panel_blocker mesh not found in aircraft graph", "info");
+      }
       fetch("/cockpit_stats", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

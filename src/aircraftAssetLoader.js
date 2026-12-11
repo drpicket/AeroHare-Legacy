@@ -141,6 +141,11 @@ export class AircraftAssetLoader {
     const gltf = await this.loader.loadAsync(path);
     const scene = gltf.scene;
 
+    // Hide black cockpit occlusion meshes from the source model (see
+    // _hideOcclusionMeshes). The windshield glass is opaque, so hiding these
+    // does not change exterior views; it restores the lit cockpit interior.
+    this._hideOcclusionMeshes(scene);
+
     // Orientation correction + scale live on the INNER scene node. The outer
     // root group is what main.js drives with the physics transform
     // (position/quaternion), so copying model.quat onto the root never clobbers
@@ -221,6 +226,33 @@ export class AircraftAssetLoader {
       found[role] = node;
     }
     return found;
+  }
+
+  // Hide black cockpit occlusion meshes from the source model.
+  //
+  // The FlightGear-derived c172 model contains pure-black meshes (material
+  // "blockers_mat", baseColor 0,0,0) named "panel_blocker" and
+  // "sun_and_view_blocker". They sit between the cockpit camera and the
+  // instrument panel / interior geometry, rendering the cockpit view pitch
+  // black. They are view-blocking meshes from the source model, not actual
+  // cockpit geometry (the real panel faces are Panel_0/Panel_1 and panel_up).
+  // Since the windshield glass is opaque, hiding them does not expose the
+  // interior from exterior views.
+  _hideOcclusionMeshes(scene) {
+    let hidden = 0;
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const mat = node.material;
+      const byMaterial = mat && mat.name === "blockers_mat";
+      const byName = /panel_blocker|sun_and_view_blocker/i.test(node.name);
+      if (byMaterial || byName) {
+        node.visible = false;
+        hidden++;
+      }
+    });
+    if (hidden > 0) {
+      console.log(`[SkyHaul] Hid ${hidden} cockpit occlusion mesh(es) (black blockers_mat)`);
+    }
   }
 
   // Cockpit camera anchor derived from SeatMounts geometry: pilot eye position
