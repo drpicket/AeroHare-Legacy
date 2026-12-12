@@ -7,6 +7,7 @@ import { FlightModel } from "./physics.js";
 import { initInput, getFlightInput, throttleDelta, isDown } from "./input.js";
 import { Hud } from "./hud.js";
 import { UI } from "./ui.js";
+import { Cockpit } from "./cockpit.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -49,6 +50,9 @@ if (aircraft.placeholder) {
 const cockpitCamera = aircraft.cockpitAnchor || new THREE.Object3D();
 if (!aircraft.cockpitAnchor) cockpitCamera.position.set(0, 0.55, -1.4);
 aircraftGroup.add(cockpitCamera);
+
+// Procedural cockpit instrument panel (CanvasTexture gauges wired to FlightModel).
+const cockpit = new Cockpit(aircraftGroup);
 
 // Physics model
 const model = new FlightModel(terrainHeight);
@@ -382,6 +386,7 @@ function loop() {
     // Visual updates only while running — pause/menu freezes all animations.
     updateAircraftVisuals(frameDt);
     updateCamera(frameDt);
+    cockpit.update(model, frameDt);
   }
 
   hud.tickToast(frameDt);
@@ -389,3 +394,14 @@ function loop() {
 }
 
 renderer.setAnimationLoop(loop);
+
+// Dev-only debug hook for verification harnesses (tools/). Not gameplay logic;
+// exposes live model/cockpit references so harnesses can assert gauge state.
+window.__simDebug = {
+  model,
+  cockpit,
+  renderer,
+  scene,
+  camera,
+  getCameraMode: () => CAMERA_MODES[cameraModeIndex],
+};
