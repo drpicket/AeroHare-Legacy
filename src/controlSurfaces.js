@@ -11,24 +11,31 @@ import * as THREE from "three";
 // exactly on the hinge. At zero pivot rotation the mesh's world transform is
 // preserved, so nothing moves until the pivot is animated.
 //
-// Rotation axes are expressed in the SOURCE frame of the loaded scene
-// (length along X with nose at -X, span along Y, height along Z), because
-// pivots are children of nodes inside the oriented scene:
-//   ailerons / elevators / flaps hinge along the span  -> rotate about Y
-//   rudder hinges along the vertical axis              -> rotate about Z
+// Rotation axes are the pivot's LOCAL axes (x, y, z) in the mesh's parent
+// frame. The mesh's parent nodes (wing / vstab) carry a 90-degree X rotation
+// relative to the source frame, and the scene applies an orientation
+// correction, so the pivot's local axes map to world axes as:
+//   pivot local X -> world +Z  (fore/aft chord axis)   -> roll
+//   pivot local Y -> world +Y  (vertical/up)           -> yaw
+//   pivot local Z -> world -X  (span)                   -> pitch
+// Measured deflection (tools/effective_hinge_axes.mjs, tools/simulate_deflection.mjs)
+// confirms: pitch surfaces deflect vertically about pivot Z, rudder deflects
+// horizontally about pivot Y.
+//   ailerons / elevators / flaps hinge along the span  -> rotate about pivot Z
+//   rudder hinges along the vertical axis              -> rotate about pivot Y
 //
 // Visual-only: no aerodynamic constants are touched here. Physics coupling of
 // flap deployment is a later-phase concern (see ProjectDecisions).
 // ---------------------------------------------------------------------------
 
 export const HINGE_SPECS = {
-  aileronL:     { axis: "y", edge: "inboard" },
-  aileronR:     { axis: "y", edge: "inboard" },
-  elevatorLeft: { axis: "y", edge: "leading" },
-  elevatorRight: { axis: "y", edge: "leading" },
-  elevatorTrim: { axis: "y", edge: "leading" },
-  rudder:       { axis: "z", edge: "leading" },
-  flaps:        { axis: "y", edge: "leading" },
+  aileronL:     { axis: "z", edge: "inboard" },
+  aileronR:     { axis: "z", edge: "inboard" },
+  elevatorLeft: { axis: "z", edge: "leading" },
+  elevatorRight: { axis: "z", edge: "leading" },
+  elevatorTrim: { axis: "z", edge: "leading" },
+  rudder:       { axis: "y", edge: "leading" },
+  flaps:        { axis: "z", edge: "leading" },
 };
 
 // Compute the hinge axis and a point on the hinge line for a mesh, in the

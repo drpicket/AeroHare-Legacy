@@ -30,11 +30,18 @@ function makeMesh(name, geo, pos) {
   return { parent, mesh };
 }
 
+// Hinge axes are pivot-LOCAL axes. Measured pivot-local -> world mapping
+// (tools/effective_hinge_axes.mjs): local X -> world +Z (fore/aft, roll),
+// local Y -> world +Y (vertical, yaw), local Z -> world -X (span, pitch).
+// Pitch surfaces (aileron/elevator/trim/flaps) hinge along the span, so the
+// pivot must rotate about local Z; the rudder hinges along the vertical axis,
+// so it rotates about local Y.
+
 // Left aileron: hinge at inboard edge (max.y, closest to fuselage)
 {
   const { mesh } = makeMesh("leftaileron", new THREE.BoxGeometry(0.6, 2.8, 0.2), [1.12, -4.04, 0.31]);
   const { axis, point } = computeHinge(mesh, "aileronL");
-  check("aileronL axis is span (y)", axis === "y");
+  check("aileronL axis is span (pivot local z)", axis === "z");
   check("aileronL hinge at inboard edge y≈-2.64", Math.abs(point.y - (-2.64)) < 1e-6);
 }
 
@@ -42,7 +49,7 @@ function makeMesh(name, geo, pos) {
 {
   const { mesh } = makeMesh("rightaileron", new THREE.BoxGeometry(0.6, 2.8, 0.2), [1.12, 4.04, 0.31]);
   const { axis, point } = computeHinge(mesh, "aileronR");
-  check("aileronR axis is span (y)", axis === "y");
+  check("aileronR axis is span (pivot local z)", axis === "z");
   check("aileronR hinge at inboard edge y≈2.64", Math.abs(point.y - 2.64) < 1e-6);
 }
 
@@ -50,15 +57,15 @@ function makeMesh(name, geo, pos) {
 {
   const { mesh } = makeMesh("elevatorleft", new THREE.BoxGeometry(0.78, 1.72, 0.08), [5.10, -0.91, -0.42]);
   const { axis, point } = computeHinge(mesh, "elevatorLeft");
-  check("elevator axis is span (y)", axis === "y");
+  check("elevator axis is span (pivot local z)", axis === "z");
   check("elevator hinge at leading edge x≈4.71", Math.abs(point.x - 4.71) < 1e-6);
 }
 
-// Rudder: hinge at leading edge, vertical axis (z)
+// Rudder: hinge at leading edge, vertical axis (pivot local y)
 {
   const { mesh } = makeMesh("rudder_1", new THREE.BoxGeometry(1.15, 0.12, 1.67), [5.51, -0.0, 0.19]);
   const { axis, point } = computeHinge(mesh, "rudder");
-  check("rudder axis is vertical (z)", axis === "z");
+  check("rudder axis is vertical (pivot local y)", axis === "y");
   check("rudder hinge at leading edge x≈4.935", Math.abs(point.x - 4.935) < 1e-6);
 }
 
@@ -66,7 +73,7 @@ function makeMesh(name, geo, pos) {
 {
   const { mesh } = makeMesh("flaps", new THREE.BoxGeometry(0.72, 5.23, 0.19), [1.12, 0.0, 0.31]);
   const { axis, point } = computeHinge(mesh, "flaps");
-  check("flaps axis is span (y)", axis === "y");
+  check("flaps axis is span (pivot local z)", axis === "z");
   check("flaps hinge at leading edge x≈0.76", Math.abs(point.x - 0.76) < 1e-6);
 }
 
@@ -98,7 +105,9 @@ function makeMesh(name, geo, pos) {
     trailBefore.distanceTo(trailAfter) < 1e-9);
 
   const hingeWorld = pivot.getWorldPosition(new THREE.Vector3());
-  pivot.rotation.y = 0.5;
+  // Elevator hinge runs along pivot local Z; rotate about the hinge axis.
+  const hingeAxis = pivot.userData.hingeAxis;
+  pivot.rotation[hingeAxis] = 0.5;
   parent.updateMatrixWorld(true);
 
   const hingeWorldRot = pivot.getWorldPosition(new THREE.Vector3());
@@ -106,8 +115,8 @@ function makeMesh(name, geo, pos) {
   mesh.localToWorld(trailRot);
 
   check("hinge point fixed under rotation", hingeWorld.distanceTo(hingeWorldRot) < 1e-9);
-  // Positive rotation.y moves the aft (+x) trailing edge toward -Z (down)
-  check("trailing edge deflects downward (z decreased)", trailRot.z < trailBefore.z - 0.01);
+  // Positive rotation about hinge Z lifts the aft (+x) trailing edge upward
+  check("trailing edge deflects upward (y increased)", trailRot.y > trailBefore.y + 0.01);
   check("trailing edge displacement matches hinge radius",
     Math.abs(trailRot.distanceTo(hingeWorldRot) - trailBefore.distanceTo(hingeWorld)) < 1e-6);
 }
