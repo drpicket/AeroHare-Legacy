@@ -54,6 +54,19 @@ aircraftGroup.add(cockpitCamera);
 // Procedural cockpit instrument panel (CanvasTexture gauges wired to FlightModel).
 const cockpit = new Cockpit(aircraftGroup);
 
+// Pilot eye framing for the cockpit camera. The seat-derived anchor places the
+// eye at the pilot's seat, but the instrument panel face is centred on the
+// aircraft and wide (0.9 m). To frame the whole dashboard, centre the eye
+// horizontally on the panel face and pull it back far enough that the panel
+// fits inside the camera frustum with margin. Documented framing constants:
+const COCKPIT_EYE_AFT_OF_FACE = 0.6;        // metres aft of panel face (frustum fit)
+const COCKPIT_EYE_HEIGHT_ABOVE_FACE = 0.02; // eye slightly above panel centre
+cockpitCamera.position.set(
+  cockpit.face.position.x,
+  cockpit.face.position.y + COCKPIT_EYE_HEIGHT_ABOVE_FACE,
+  cockpit.face.position.z + COCKPIT_EYE_AFT_OF_FACE
+);
+
 // Physics model
 const model = new FlightModel(terrainHeight);
 
