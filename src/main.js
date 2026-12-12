@@ -198,6 +198,26 @@ const AILERON_MAX = 0.35;
 const ELEVATOR_MAX = 0.3;
 const RUDDER_MAX = 0.3;
 
+// Apply a hinge rotation to a control-surface pivot. The pivot stores its
+// hinge axis in userData.hingeAxis (pivot-local; see src/controlSurfaces.js).
+// The axis is validated before use: missing or non x/y/z axes are reported
+// once and the surface is left untouched rather than guessed.
+const VALID_HINGE_AXES = new Set(["x", "y", "z"]);
+const _hingeAxisWarned = new Set();
+function applyHingeRotation(pivot, rad) {
+  if (!pivot) return;
+  const axis = pivot.userData && pivot.userData.hingeAxis;
+  if (!VALID_HINGE_AXES.has(axis)) {
+    const role = (pivot.userData && pivot.userData.role) || pivot.name;
+    if (!_hingeAxisWarned.has(role)) {
+      console.warn(`Control surface '${role}' has invalid hingeAxis '${axis}'; rotation skipped`);
+      _hingeAxisWarned.add(role);
+    }
+    return;
+  }
+  pivot.rotation[axis] = rad;
+}
+
 function updateAircraftVisuals(dt) {
   aircraftGroup.position.copy(model.pos);
   aircraftGroup.quaternion.copy(model.quat);
@@ -213,24 +233,35 @@ function updateAircraftVisuals(dt) {
   }
 
   // Animate control surfaces about hinge pivots (src/controlSurfaces.js).
-  // Signs are in the source frame of the loaded scene: positive rotation.y
-  // moves the trailing edge toward -Z (down); positive rotation.z moves the
-  // rudder trailing edge toward +Y (source right wing).
+  // Each pivot rotates about its userData.hingeAxis (pivot-local): pitch
+  // surfaces hinge along the span -> z; the rudder hinges along the vertical
+  // axis -> y. Measured world-frame deflection (tools/cs_runtime.mjs):
+  // +pivot.rotation.z deflects an elevator/aileron trailing edge UP (+Y);
+  // +pivot.rotation.y deflects the rudder trailing edge toward the RIGHT wing
+  // (+X). Input conventions (src/input.js): pitch +1 = nose up, roll +1 =
+  // roll right, yaw +1 = yaw left.
   const input = getFlightInput();
   const smooth = 1 - Math.exp(-8 * dt);
   controlState.aileron += (input.roll - controlState.aileron) * smooth;
   controlState.elevator += (input.pitch - controlState.elevator) * smooth;
   controlState.rudder += (input.yaw - controlState.rudder) * smooth;
 
-  // Roll right: right aileron trailing edge down, left aileron trailing edge up
-  if (parts.aileronL) parts.aileronL.rotation.y = -controlState.aileron * AILERON_MAX;
-  if (parts.aileronR) parts.aileronR.rotation.y = controlState.aileron * AILERON_MAX;
-  // Nose up: elevator trailing edges up (negative rotation.y in source frame)
-  if (parts.elevatorLeft) parts.elevatorLeft.rotation.y = -controlState.elevator * ELEVATOR_MAX;
-  if (parts.elevatorRight) parts.elevatorRight.rotation.y = -controlState.elevator * ELEVATOR_MAX;
+  // Nose up: both elevator trailing edges move up. +rotation.z deflects them
+  // up, so pitch-up applies a positive hinge rotation.
+  const pitchRad = controlState.elevator * ELEVATOR_MAX;
+  applyHingeRotation(parts.elevatorLeft, pitchRad);
+  applyHingeRotation(parts.elevatorRight, pitchRad);
   // Elevator trim stays static (real trim tabs are fixed)
-  // Yaw left: rudder trailing edge toward source -Y (negative rotation.z)
-  if (parts.rudder) parts.rudder.rotation.z = -controlState.rudder * RUDDER_MAX;
+
+  // Roll right: left aileron trailing edge up, right aileron trailing edge down
+  const rollRad = controlState.aileron * AILERON_MAX;
+  applyHingeRotation(parts.aileronL, rollRad);
+  applyHingeRotation(parts.aileronR, -rollRad);
+
+  // Yaw left: rudder trailing edge toward the left wing (-X). +rotation.y
+  // deflects it right (+X), so yaw-left applies a negative hinge rotation.
+  const yawRad = -controlState.rudder * RUDDER_MAX;
+  applyHingeRotation(parts.rudder, yawRad);
 
   // Flaps ease toward the selected setting and deploy downward
   flapDeploy += (FLAP_SETTINGS[flapIndex] - flapDeploy) * (1 - Math.exp(-4 * dt));
