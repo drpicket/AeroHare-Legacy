@@ -9,6 +9,7 @@ import { Hud } from "./hud.js";
 import { UI } from "./ui.js";
 import { Cockpit } from "./cockpit.js";
 import { CockpitControls } from "./cockpitControls.js";
+import { ThrottleQuadrant } from "./throttleQuadrant.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -58,6 +59,10 @@ const cockpit = new Cockpit(aircraftGroup);
 // Physical cockpit controls (Phase 6): procedural C172P-style yoke + column,
 // animated from the smoothed controlState (same values that drive surfaces).
 const cockpitControls = new CockpitControls(aircraftGroup);
+
+// Throttle quadrant (Phase 6, step 2): left-console throttle lever driven by
+// the live model.throttle value; mixture knob is static detail (not physics).
+const throttleQuadrant = new ThrottleQuadrant(aircraftGroup);
 
 // Pilot eye framing for the cockpit camera. The seat-derived anchor places the
 // eye at the pilot's seat, but the instrument panel face is centred on the
@@ -289,6 +294,9 @@ function updateAircraftVisuals(dt) {
   // control surfaces (rudder pedals arrive in a later Phase 6 step).
   cockpitControls.update(controlState);
 
+  // Throttle lever tracks the live engine power state.
+  throttleQuadrant.update(model.throttle);
+
   // Flaps ease toward the selected setting and deploy downward
   flapDeploy += (FLAP_SETTINGS[flapIndex] - flapDeploy) * (1 - Math.exp(-4 * dt));
   if (parts.flaps) parts.flaps.rotation.y = flapDeploy * FLAP_MAX;
@@ -423,6 +431,7 @@ window.__simDebug = {
   model,
   cockpit,
   cockpitControls,
+  throttleQuadrant,
   renderer,
   scene,
   camera,
