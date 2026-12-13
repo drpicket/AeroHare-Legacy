@@ -11,6 +11,7 @@ import { Cockpit } from "./cockpit.js";
 import { CockpitControls } from "./cockpitControls.js";
 import { ThrottleQuadrant } from "./throttleQuadrant.js";
 import { RudderPedals } from "./rudderPedals.js";
+import { PilotSeat } from "./pilotSeat.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -68,6 +69,11 @@ const throttleQuadrant = new ThrottleQuadrant(aircraftGroup);
 // Rudder pedals (Phase 6, step 3): floor toe pedals animated from the smoothed
 // controlState.rudder (the same yaw input that drives the rudder surface).
 const rudderPedals = new RudderPedals(aircraftGroup);
+
+// Pilot seat + cushion (Phase 6, step 4): cushioned seat on the SeatMounts1
+// rails at the left front seat position. Static geometry (no physics state),
+// so it is not updated in the render loop.
+const pilotSeat = new PilotSeat(aircraftGroup);
 
 // Pilot eye framing for the cockpit camera. The seat-derived anchor places the
 // eye at the pilot's seat, but the instrument panel face is centred on the
@@ -441,6 +447,7 @@ window.__simDebug = {
   cockpitControls,
   throttleQuadrant,
   rudderPedals,
+  pilotSeat,
   renderer,
   scene,
   camera,
