@@ -12,6 +12,7 @@ import { CockpitControls } from "./cockpitControls.js";
 import { ThrottleQuadrant } from "./throttleQuadrant.js";
 import { RudderPedals } from "./rudderPedals.js";
 import { PilotSeat } from "./pilotSeat.js";
+import { SwitchPanel } from "./switchPanel.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -74,6 +75,11 @@ const rudderPedals = new RudderPedals(aircraftGroup);
 // rails at the left front seat position. Static geometry (no physics state),
 // so it is not updated in the render loop.
 const pilotSeat = new PilotSeat(aircraftGroup);
+
+// Switch panel (Phase 6, step 5): C172P-style electrical switch cluster on the
+// right sub-panel (mirror of the throttle console). Static decorative detail —
+// FlightModel exposes no electrical state, so it is not updated in the loop.
+const switchPanel = new SwitchPanel(aircraftGroup);
 
 // Pilot eye framing for the cockpit camera. The seat-derived anchor places the
 // eye at the pilot's seat, but the instrument panel face is centred on the
@@ -448,6 +454,7 @@ window.__simDebug = {
   throttleQuadrant,
   rudderPedals,
   pilotSeat,
+  switchPanel,
   renderer,
   scene,
   camera,
