@@ -8,6 +8,7 @@ import { initInput, getFlightInput, throttleDelta, isDown } from "./input.js";
 import { Hud } from "./hud.js";
 import { UI } from "./ui.js";
 import { Cockpit } from "./cockpit.js";
+import { CockpitControls } from "./cockpitControls.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -53,6 +54,10 @@ aircraftGroup.add(cockpitCamera);
 
 // Procedural cockpit instrument panel (CanvasTexture gauges wired to FlightModel).
 const cockpit = new Cockpit(aircraftGroup);
+
+// Physical cockpit controls (Phase 6): procedural C172P-style yoke + column,
+// animated from the smoothed controlState (same values that drive surfaces).
+const cockpitControls = new CockpitControls(aircraftGroup);
 
 // Pilot eye framing for the cockpit camera. The seat-derived anchor places the
 // eye at the pilot's seat, but the instrument panel face is centred on the
@@ -280,6 +285,10 @@ function updateAircraftVisuals(dt) {
   const yawRad = -controlState.rudder * RUDDER_MAX;
   applyHingeRotation(parts.rudder, yawRad);
 
+  // Physical yoke mirrors the same smoothed elevator/aileron values as the
+  // control surfaces (rudder pedals arrive in a later Phase 6 step).
+  cockpitControls.update(controlState);
+
   // Flaps ease toward the selected setting and deploy downward
   flapDeploy += (FLAP_SETTINGS[flapIndex] - flapDeploy) * (1 - Math.exp(-4 * dt));
   if (parts.flaps) parts.flaps.rotation.y = flapDeploy * FLAP_MAX;
@@ -413,6 +422,7 @@ renderer.setAnimationLoop(loop);
 window.__simDebug = {
   model,
   cockpit,
+  cockpitControls,
   renderer,
   scene,
   camera,
