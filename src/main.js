@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CONFIG, CAMERA_MODES } from "./config.js";
+import { ENGINE_CONFIG } from "./engine.js";
 import { buildTerrain, buildWater, terrainHeight } from "./terrain.js";
 import { buildEnvironment, buildRunway, buildAirport } from "./environment.js";
 import { loadAircraft } from "./aircraft.js";
@@ -209,11 +210,49 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Handle special keys (camera, reset, pause, flaps) — discrete presses
+// --- Engine startup controls (discrete keys) ---
+// Startup sequence mirrors the C172: master battery -> ignition -> starter.
+// These drive the authoritative EngineModel owned by FlightModel (src/engine.js).
+function toggleMasterBattery() {
+  const eng = model.engine;
+  const next = !eng.masterOn;
+  eng.setMaster(next);
+  hud.toast(next ? "Master battery ON." : "Master battery OFF.", 2);
+}
+
+function toggleIgnition() {
+  const eng = model.engine;
+  if (!eng.masterOn) {
+    hud.toast("Ignition requires master battery ON.", 2);
+    return;
+  }
+  const next = !eng.ignitionOn;
+  const ok = eng.setIgnition(next);
+  hud.toast(ok ? (next ? "Ignition armed." : "Ignition OFF.") : "Ignition failed.", 2);
+}
+
+function engageStarter() {
+  const eng = model.engine;
+  if (eng.isRunning()) {
+    hud.toast("Engine already running.", 2);
+    return;
+  }
+  const ok = eng.startEngine();
+  if (ok) {
+    hud.toast("Starter engaged — cranking...", 2);
+  } else {
+    hud.toast("Cannot start: check master, ignition, fuel, battery.", 3);
+  }
+}
+
+// Handle special keys (camera, reset, pause, flaps, engine startup) — discrete presses
 window.addEventListener("keydown", (e) => {
   if (e.code === "KeyC") cycleCamera();
   if (e.code === "KeyR") resetFlight();
   if (e.code === "Escape" || e.code === "KeyP") togglePause();
+  if (e.code === "KeyM") toggleMasterBattery();
+  if (e.code === "KeyI") toggleIgnition();
+  if (e.code === "KeyO") engageStarter();
   if (e.code === "KeyF") {
     flapIndex = (flapIndex + 1) % FLAP_SETTINGS.length;
     hud.toast(`Flaps: ${Math.round(FLAP_SETTINGS[flapIndex] * FLAP_MAX_DEG)}\u00b0`, 2);
@@ -224,6 +263,7 @@ window.addEventListener("keydown", (e) => {
 const PHYSICS_DT = 1 / 120;
 let accumulator = 0;
 let lastTime = performance.now();
+let frameCount = 0; // dev-only: confirms the animation loop is firing
 
 // Smoothed control state for animating surfaces
 const controlState = { aileron: 0, elevator: 0, rudder: 0 };
@@ -233,6 +273,13 @@ let gearExtend = 1;
 // of flaps is a later-phase concern; physics constants are untouched here.
 const FLAP_SETTINGS = [0, 0.5, 1];
 const FLAP_MAX_DEG = 30;
+
+// Presentation-only scale factor for propeller animation. True propeller angular
+// velocity at rated RPM (~2700 rpm ≈ 283 rad/s) is too fast to render without
+// strobing at typical frame rates, so the spin rate is scaled down. The
+// authoritative engine RPM still drives the rate proportionally; this scale is
+// purely visual and does not affect physics or engine state.
+const PROP_VISUAL_SCALE = 0.15;
 const FLAP_MAX = (FLAP_MAX_DEG * Math.PI) / 180;
 let flapIndex = 0;
 let flapDeploy = 0; // eased deployed fraction toward FLAP_SETTINGS[flapIndex]
@@ -266,14 +313,18 @@ function updateAircraftVisuals(dt) {
   aircraftGroup.position.copy(model.pos);
   aircraftGroup.quaternion.copy(model.quat);
 
-  // Propeller spin + blur disc opacity scale with throttle. Guarded so a loaded
-  // GLB (which lacks a blur disc) doesn't throw and kill the render loop.
+  // Propeller spin + blur disc opacity driven by the authoritative engine RPM
+  // (src/engine.js), not raw throttle. A documented visual scale keeps the spin
+  // renderable without strobing; RPM still drives the rate proportionally.
   const spinAxis = parts.propSpinAxis || "z";
+  const rpm = model.engine ? model.engine.rpm : 0;
   if (parts.propGroup) {
-    parts.propGroup.rotation[spinAxis] += model.throttle * 40 * dt + 2 * dt;
+    const radPerSec = (rpm / 60) * Math.PI * 2 * PROP_VISUAL_SCALE;
+    parts.propGroup.rotation[spinAxis] += radPerSec * dt;
   }
   if (parts.blurDisc) {
-    parts.blurDisc.material.opacity = Math.min(model.throttle, 1) * 0.35;
+    const frac = THREE.MathUtils.clamp(rpm / ENGINE_CONFIG.ratedRPM, 0, 1);
+    parts.blurDisc.material.opacity = frac * 0.35;
   }
 
   // Animate control surfaces about hinge pivots (src/controlSurfaces.js).
@@ -406,6 +457,7 @@ function updateCamera(dt) {
 }
 
 function loop() {
+  frameCount++;
   const now = performance.now();
   let frameDt = Math.min((now - lastTime) / 1000, 0.1); // clamp huge frames
   lastTime = now;
@@ -449,6 +501,8 @@ renderer.setAnimationLoop(loop);
 // exposes live model/cockpit references so harnesses can assert gauge state.
 window.__simDebug = {
   model,
+  engine: model.engine,
+  parts,
   cockpit,
   cockpitControls,
   throttleQuadrant,
@@ -459,4 +513,7 @@ window.__simDebug = {
   scene,
   camera,
   getCameraMode: () => CAMERA_MODES[cameraModeIndex],
+  getFrameCount: () => frameCount,
+  menuVisible: () => ui.menuVisible(),
+  isPaused: () => paused,
 };

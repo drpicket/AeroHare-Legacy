@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ENGINE_CONFIG } from "./engine.js";
 
 // ---------------------------------------------------------------------------
 // Cockpit instrument panel: procedural panel face mesh carrying a dynamic
@@ -15,11 +16,10 @@ import * as THREE from "three";
 const MS_TO_KT = 1.94384;          // matches hud.js
 const COCKPIT_UPDATE_HZ = 15;      // gauge redraw rate (not every frame)
 
-// Engine RPM approximation. These are gameplay simplifications, NOT verified
-// engine constants — they must be confirmed against the C172P POH before being
-// treated as authoritative. Documented per project physics rules.
-const RPM_IDLE = 1600;   // placeholder idle RPM (verify vs POH)
-const RPM_MAX  = 2400;   // placeholder max RPM (verify vs POH)
+// Engine RPM is read from the authoritative EngineModel (src/engine.js), which
+// derives RPM from a fixed-pitch propeller torque balance — NOT from raw throttle.
+// The gauge dial maximum is the engine's rated RPM (POH Limitations: 2700 RPM).
+// There are no placeholder idle/max constants here; the gauge reflects engine.rpm.
 
 // Panel face geometry (target-frame coords derived from Panel_0 bbox in the
 // assessment: x -0.49..0.50, y 0.00..0.22, z -0.62..-0.33).
@@ -71,7 +71,7 @@ export class Cockpit {
     this._lastRpm = -1;
 
     // Draw initial state
-    this._drawAll(0, 0, 0, 0, 0, 0, RPM_IDLE);
+    this._drawAll(0, 0, 0, 0, 0, 0, 0); // engine off at start: RPM 0
     this.texture.needsUpdate = true;
   }
 
@@ -104,7 +104,7 @@ export class Cockpit {
     const pitchDeg = THREE.MathUtils.radToDeg(model.pitchAttitudeRad());
     const rollDeg = THREE.MathUtils.radToDeg(_euler.z);
     const vsi = model.verticalSpeed();
-    const rpm = RPM_IDLE + model.throttle * (RPM_MAX - RPM_IDLE);
+    const rpm = model.engine ? model.engine.rpm : 0;
 
     // Skip redraw if nothing meaningful changed (quantised to avoid flicker)
     const qIas = Math.round(ias);
@@ -278,7 +278,7 @@ export class Cockpit {
 
   _drawRpm(ctx, cx, cy, rpm) {
     const r = CELL_W * 0.42;
-    const maxRpm = RPM_MAX;
+    const maxRpm = ENGINE_CONFIG.ratedRPM;
     // Dial ticks
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 2;

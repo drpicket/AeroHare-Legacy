@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
+import { EngineModel, ENGINE_CONFIG } from "./engine.js";
 
 // ---------------------------------------------------------------------------
 // FlightModel: lightweight but believable flight dynamics.
@@ -31,6 +32,7 @@ export class FlightModel {
     this.quat = new THREE.Quaternion(); // identity: nose toward -Z (north)
     this.angularVel = new THREE.Vector3(); // body axes: x=pitch, y=yaw, z=roll
     this.throttle = 0;
+    this.engine = new EngineModel(); // authoritative engine/fuel/electrical state
     this.grounded = true;
     this.crashed = false;
     this.stalled = false;
@@ -69,6 +71,11 @@ export class FlightModel {
     const speed = this.airspeed();
     const vDir = speed > 0.001 ? this.vel.clone().divideScalar(speed) : new THREE.Vector3();
 
+    // --- Engine state advance (RPM, fuel, electrical) ---
+    // Throttle lever position is the power demand proxy; airspeed feeds the
+    // fixed-pitch propeller load so RPM responds non-linearly to both.
+    this.engine.step(dt, this.throttle, speed);
+
     // --- Angle of attack (approximate small-alpha regime) ---
     const gamma = speed > 0.1
       ? Math.asin(THREE.MathUtils.clamp(this.vel.dot(_worldUp) / speed, -1, 1))
@@ -105,7 +112,10 @@ export class FlightModel {
     }
 
     // --- Linear forces ---
-    const thrust = this.throttle * CONFIG.thrustMax;
+    // Thrust is derived from the authoritative engine RPM, not raw throttle.
+    // A running fixed-pitch prop converts engine torque to thrust; thrust scales
+    // with RPM relative to rated RPM. Zero when the engine is not running.
+    const thrust = this._engineThrust();
     const accel = new THREE.Vector3();
     accel.addScaledVector(f, thrust / CONFIG.mass);
     accel.addScaledVector(liftDir, lift / CONFIG.mass);
@@ -229,6 +239,16 @@ export class FlightModel {
       }
       this.grounded = false;
     }
+  }
+
+  // Engine-derived thrust. Scales linearly with engine RPM relative to rated
+  // RPM, gated on the engine actually running. Idle RPM yields a small but
+  // nonzero thrust (a running fixed-pitch prop still produces some thrust),
+  // which is physically plausible for taxi operations.
+  _engineThrust() {
+    if (!this.engine.isRunning()) return 0;
+    const frac = THREE.MathUtils.clamp(this.engine.rpm / ENGINE_CONFIG.ratedRPM, 0, 1);
+    return CONFIG.thrustMax * frac;
   }
 
   drainEvents() {
