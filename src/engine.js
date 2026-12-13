@@ -22,10 +22,11 @@
 //
 // DESIGN NOTES:
 //   - RPM is NOT directly proportional to throttle. A fixed-pitch propeller
-//     torque balance is used: engine torque grows with throttle, propeller
-//     drag grows with RPM^2 (and airspeed), and equilibrium RPM is found from
-//     the torque balance. This makes RPM respond non-linearly to throttle.
-//   - Fuel consumption responds to engine operating condition (RPM).
+//     torque balance is used: engine torque grows with throttle, and the
+//     equilibrium RPM is found from the torque balance. Airspeed reduces the
+//     prop load (POH-calibrated), so RPM rises with speed. This makes RPM
+//     respond non-linearly to throttle.
+//   - Fuel consumption responds to engine power demand (BSFC x BHP).
 //   - Electrical model tracks battery charge, bus voltage, avionics load,
 //     starter draw during cranking, and alternator charging when running.
 // ---------------------------------------------------------------------------
@@ -46,12 +47,24 @@ export const ENGINE_CONFIG = {
   // --- Simplified engine dynamics (gameplay approximation) ---
   engineResponseTime: 1.5,    // s — RPM approaches equilibrium (engine inertia)
   crankDuration: 1.5,         // s — starter cranking time to reach idle RPM
-  propDragCoeff: 1.0,         // torque-balance coefficient (arbitrary units)
-  airspeedLoadFactor: 0.015,  // extra fixed-pitch prop load per m/s airspeed
+  // --- Calibrated fixed-pitch propeller load model (POH Section 5 anchors) ---
+  // Prop load: propLoad = staticPropLoadFactor * propDragCoeff * phi(V),
+  // where phi(V) = 1 - airspeedLoadBeta * (V / cruiseRefSpeedMs).
+  // Calibration anchors:
+  //   static full throttle, V=0        -> 2360 RPM (POH static range 2300-2420)
+  //   cruise: throttle 0.66, V=57.78   -> ~2500 RPM (POH cruise)
+  propDragCoeff: 1.0,             // base torque-balance coefficient (arbitrary units)
+  staticPropLoadFactor: 1.308891, // prop load multiplier at V=0 (static calibration)
+  airspeedLoadBeta: 0.2772,      // airspeed load coefficient for phi(V) = 1 - beta*v_factor
+  cruiseRefSpeedMs: 57.78,       // cruise speed used to normalize v_factor
 
-  // --- Simplified fuel model (approximate flow rates, configurable) ---
-  idleFuelFlowGalPerHour: 5,    // approximate; not a verified spec
-  cruiseFuelFlowGalPerHour: 13, // approximate; not a verified spec
+  // --- Fuel model (BSFC-based, calibrated to POH Section 5 cruise anchor) ---
+  // Brake specific fuel consumption (BSFC): fuel flow per unit power.
+  // Calibrated from POH cruise anchor: 66% power (105.6 BHP) -> 7.4 GPH
+  //   => BSFC = 7.4 / 105.6 = 0.0701 GPH/BHP.
+  bsfcGalPerBhp: 0.0701,
+  // Idle fuel-flow baseline (gal/hr): floor so idle consumption is nonzero.
+  idleFuelFlowGalPerHour: 5,
 
   // --- Simplified electrical model (approximate currents, configurable) ---
   nominalVoltage: 12,       // V — Cessna 172 12V electrical system
@@ -198,7 +211,10 @@ export class EngineModel {
 
     // Fixed-pitch propeller torque balance -> equilibrium RPM.
     const tauEngine = this.idleTorque + throttleDemand * this.torqueRange;
-    const propLoad = this.cfg.propDragCoeff * (1 + this.cfg.airspeedLoadFactor * airspeedMs);
+    // Fixed-pitch prop load decreases with airspeed (POH: RPM rises with speed).
+    const vFactor = airspeedMs / this.cfg.cruiseRefSpeedMs;
+    const phi = Math.max(0.05, 1 - this.cfg.airspeedLoadBeta * vFactor);
+    const propLoad = this.cfg.staticPropLoadFactor * this.cfg.propDragCoeff * phi;
     let rpmEq = Math.sqrt(tauEngine / propLoad);
 
     // Clamp to [idleRPM, ratedRPM] while running.
@@ -208,8 +224,8 @@ export class EngineModel {
     const factor = 1 - Math.exp(-dt / this.cfg.engineResponseTime);
     this.rpm += (rpmEq - this.rpm) * factor;
 
-    // Fuel consumption tied to engine operating condition (RPM).
-    const flow = this._fuelFlowGalPerHour(this.rpm);
+    // Fuel consumption tied to engine power demand (throttle -> BSFC x BHP).
+    const flow = this._fuelFlowGalPerHour(throttleDemand);
     this.fuelUsableGal -= flow * dt / 3600;
     if (this.fuelUsableGal < 0) this.fuelUsableGal = 0;
   }
@@ -221,12 +237,13 @@ export class EngineModel {
     if (this.rpm < 0.5) this.rpm = 0;
   }
 
-  _fuelFlowGalPerHour(rpm) {
+  /** Fuel flow (gal/hr) from brake specific fuel consumption x power demand. */
+  _fuelFlowGalPerHour(throttleDemand = 0) {
     if (this.state !== "RUNNING") return 0;
-    const span = this.cfg.ratedRPM - this.cfg.idleRPM;
-    const frac = Math.max(0, Math.min(1, (rpm - this.cfg.idleRPM) / span));
-    return this.cfg.idleFuelFlowGalPerHour +
-      frac * (this.cfg.cruiseFuelFlowGalPerHour - this.cfg.idleFuelFlowGalPerHour);
+    const powerBhp = throttleDemand * this.cfg.ratedPowerHp;
+    const flow = this.cfg.bsfcGalPerBhp * powerBhp;
+    // Idle baseline floor: engine consumes fuel even at low power demand.
+    return Math.max(flow, this.cfg.idleFuelFlowGalPerHour);
   }
 
   // --- Readouts ---
