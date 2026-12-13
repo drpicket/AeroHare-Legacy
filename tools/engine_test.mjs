@@ -6,8 +6,9 @@
 //   1. Initial state: OFF, rpm 0, full usable fuel (40 gal), charged battery.
 //   2. Startup sequence dependencies (master -> ignition -> starter).
 //   3. Cranking transitions CRANKING -> RUNNING at idle RPM.
-//   4. RPM is NOT directly proportional to throttle (fixed-pitch torque balance).
-//   5. Fuel consumption responds to engine operating condition (RPM).
+//   4. RPM is NOT directly proportional to throttle (fixed-pitch torque balance);
+//      airspeed unloads the prop so RPM rises with speed (POH-calibrated).
+//   5. Fuel consumption responds to engine power demand (BSFC x BHP).
 //   6. Fuel starvation shuts the engine down.
 //   7. Electrical: battery drains under load, alternator charges when running.
 //   8. Shutdown spools RPM down and stops fuel flow.
@@ -95,33 +96,54 @@ check("cranking converges to idle RPM", () => {
 
 // --- 4. RPM NOT directly proportional to throttle --------------------------
 // Fixed-pitch torque balance: equilibrium RPM = sqrt(torque/propLoad).
-// At throttle=0 -> idleRPM; at throttle=1 -> ratedRPM; intermediate is
-// non-linear (sqrt), not a linear interpolation of throttle.
+// Engine torque grows with throttle; the fixed-pitch prop LOAD DECREASES with
+// airspeed (POH-calibrated), so RPM rises with speed. Response is non-linear
+// (sqrt), not a linear interpolation of throttle.
+const idle = ENGINE_CONFIG.idleRPM;
+const rated = ENGINE_CONFIG.ratedRPM;
+const prop = ENGINE_CONFIG.propDragCoeff;
+const staticFactor = ENGINE_CONFIG.staticPropLoadFactor;
+const beta = ENGINE_CONFIG.airspeedLoadBeta;
+const cruiseRef = ENGINE_CONFIG.cruiseRefSpeedMs;
+
+const idleTorque = prop * idle * idle;
+const ratedTorque = prop * rated * rated;
+const torqueRange = ratedTorque - idleTorque;
+
+// Expected equilibrium RPM under the corrected fixed-pitch model.
+function expectedRpm(throttle, airspeed) {
+  const tauEngine = idleTorque + throttle * torqueRange;
+  const phi = Math.max(0.05, 1 - beta * (airspeed / cruiseRef));
+  const propLoad = staticFactor * prop * phi;
+  return Math.min(rated, Math.max(idle, Math.sqrt(tauEngine / propLoad)));
+}
+
 const rpmTest = new EngineModel();
 startRunning(rpmTest);
 
 runSteps(rpmTest, 8, 0, 0); // idle throttle
 check("throttle 0 settles at idle RPM", () => {
-  if (Math.abs(rpmTest.rpm - ENGINE_CONFIG.idleRPM) > 5) {
-    throw new Error(`rpm=${rpmTest.rpm}, expected ~${ENGINE_CONFIG.idleRPM}`);
+  if (Math.abs(rpmTest.rpm - idle) > 5) {
+    throw new Error(`rpm=${rpmTest.rpm}, expected ~${idle}`);
   }
 });
 
-runSteps(rpmTest, 12, 1, 0); // full throttle
-check("throttle 1 settles at rated RPM (2700)", () => {
-  if (Math.abs(rpmTest.rpm - ENGINE_CONFIG.ratedRPM) > 5) {
-    throw new Error(`rpm=${rpmTest.rpm}, expected ~${ENGINE_CONFIG.ratedRPM}`);
+// Static full throttle saturates at the POH-calibrated static RPM (~2360),
+// NOT ratedRPM (2700). The static prop-load factor keeps full-throttle RPM
+// within the POH static range (2300-2420). Regression for correction #1.
+runSteps(rpmTest, 12, 1, 0); // full throttle, static (V=0)
+const staticFullRpm = expectedRpm(1, 0);
+check("throttle 1 settles at POH static full-throttle RPM (~2360), not ratedRPM", () => {
+  if (Math.abs(rpmTest.rpm - staticFullRpm) > 5) {
+    throw new Error(`rpm=${rpmTest.rpm}, expected ~${staticFullRpm.toFixed(1)}`);
+  }
+  if (staticFullRpm < 2300 || staticFullRpm > 2420) {
+    throw new Error(`static full-throttle RPM ${staticFullRpm.toFixed(1)} outside POH range 2300-2420`);
   }
 });
 
 // Non-linearity check: at throttle=0.5 the equilibrium is sqrt-based, not linear.
-const idle = ENGINE_CONFIG.idleRPM;
-const rated = ENGINE_CONFIG.ratedRPM;
-const prop = ENGINE_CONFIG.propDragCoeff;
-const idleTorque = prop * idle * idle;
-const ratedTorque = prop * rated * rated;
-const torqueRange = ratedTorque - idleTorque;
-const expectedEq = Math.sqrt(idleTorque + 0.5 * torqueRange); // airspeed 0
+const expectedEq = expectedRpm(0.5, 0);
 const linearMidpoint = idle + 0.5 * (rated - idle);
 
 const rpmHalf = new EngineModel();
@@ -136,34 +158,52 @@ check("throttle 0.5 converges to sqrt torque-balance equilibrium (not linear mid
   }
 });
 
-// Airspeed increases fixed-pitch prop load -> lower equilibrium RPM.
+// Airspeed UNLOADS the fixed-pitch prop -> RPM RISES with speed (POH: cruise
+// ~2500 RPM vs static ~2360). Regression for correction #2 (coupling sign).
 const rpmAir = new EngineModel();
 startRunning(rpmAir);
 runSteps(rpmAir, 12, 1, 40); // full throttle, 40 m/s airspeed
-check("high airspeed lowers equilibrium RPM (fixed-pitch prop loading)", () => {
-  const loadFactor = 1 + ENGINE_CONFIG.airspeedLoadFactor * 40;
-  const expectedAir = Math.sqrt((idleTorque + torqueRange) / (prop * loadFactor));
-  if (Math.abs(rpmAir.rpm - expectedAir) > 5) {
-    throw new Error(`rpm=${rpmAir.rpm}, expected ~${expectedAir.toFixed(1)}`);
+const airRpm = expectedRpm(1, 40);
+check("high airspeed raises equilibrium RPM (fixed-pitch prop unloading)", () => {
+  if (Math.abs(rpmAir.rpm - airRpm) > 5) {
+    throw new Error(`rpm=${rpmAir.rpm}, expected ~${airRpm.toFixed(1)}`);
   }
-  if (rpmAir.rpm >= rated) throw new Error("RPM should be below rated under prop load");
+  if (rpmAir.rpm <= staticFullRpm) {
+    throw new Error("RPM should exceed static full-throttle RPM under prop unloading");
+  }
 });
 
-// --- 5. Fuel consumption responds to RPM ----------------------------------
-check("fuel flow at idle equals idle flow", () => {
+// POH cruise anchor: throttle 0.66, V=57.78 m/s -> ~2500 RPM. Regression for
+// correction #2 (two-anchor calibration hits both POH points).
+const rpmCruise = new EngineModel();
+startRunning(rpmCruise);
+runSteps(rpmCruise, 12, 0.66, 57.78);
+check("cruise anchor (throttle 0.66, 57.78 m/s) reaches ~2500 RPM", () => {
+  if (Math.abs(rpmCruise.rpm - 2500) > 30) {
+    throw new Error(`rpm=${rpmCruise.rpm}, expected ~2500 (POH cruise)`);
+  }
+});
+
+// --- 5. Fuel consumption responds to engine power demand (BSFC x BHP) ------
+check("fuel flow at idle (throttle 0) equals idle baseline", () => {
   const e = new EngineModel();
   startRunning(e);
-  const flow = e._fuelFlowGalPerHour(ENGINE_CONFIG.idleRPM);
+  const flow = e._fuelFlowGalPerHour(0);
   if (Math.abs(flow - ENGINE_CONFIG.idleFuelFlowGalPerHour) > 1e-9) {
     throw new Error(`flow=${flow}, expected ${ENGINE_CONFIG.idleFuelFlowGalPerHour}`);
   }
 });
-check("fuel flow at rated RPM equals cruise flow", () => {
+check("fuel flow at cruise power matches POH anchor (66% -> ~7.4 GPH)", () => {
   const e = new EngineModel();
   startRunning(e);
-  const flow = e._fuelFlowGalPerHour(ENGINE_CONFIG.ratedRPM);
-  if (Math.abs(flow - ENGINE_CONFIG.cruiseFuelFlowGalPerHour) > 1e-9) {
-    throw new Error(`flow=${flow}, expected ${ENGINE_CONFIG.cruiseFuelFlowGalPerHour}`);
+  const cruiseThrottle = 0.66;
+  const expectedFlow = ENGINE_CONFIG.bsfcGalPerBhp * cruiseThrottle * ENGINE_CONFIG.ratedPowerHp;
+  const flow = e._fuelFlowGalPerHour(cruiseThrottle);
+  if (Math.abs(flow - expectedFlow) > 1e-6) {
+    throw new Error(`flow=${flow}, expected ${expectedFlow.toFixed(3)}`);
+  }
+  if (Math.abs(flow - 7.4) > 0.1) {
+    throw new Error(`flow=${flow} not within POH cruise anchor ~7.4 GPH`);
   }
 });
 check("fuel decreases while running", () => {
@@ -237,7 +277,7 @@ check("shutdown transitions to OFF and spools RPM down", () => {
 });
 check("fuel flow is zero when engine is OFF", () => {
   const e = new EngineModel();
-  const flow = e._fuelFlowGalPerHour(ENGINE_CONFIG.ratedRPM);
+  const flow = e._fuelFlowGalPerHour(1);
   if (flow !== 0) throw new Error(`flow=${flow}, expected 0 when OFF`);
 });
 

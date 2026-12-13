@@ -92,7 +92,8 @@ const ratedOk = await waitFor(page, () => {
   const m = window.__simDebug.model;
   const speed = m.airspeed();
   const tauEngine = e.idleTorque + 1 * e.torqueRange;
-  const propLoad = e.cfg.propDragCoeff * (1 + e.cfg.airspeedLoadFactor * speed);
+  const phi = Math.max(0.05, 1 - e.cfg.airspeedLoadBeta * (speed / e.cfg.cruiseRefSpeedMs));
+  const propLoad = e.cfg.staticPropLoadFactor * e.cfg.propDragCoeff * phi;
   const rpmEq = Math.min(e.cfg.ratedRPM, Math.max(e.cfg.idleRPM, Math.sqrt(tauEngine / propLoad)));
   return Math.abs(e.rpm - rpmEq) < 30;
 });
