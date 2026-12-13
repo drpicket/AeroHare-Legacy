@@ -10,6 +10,7 @@ import { UI } from "./ui.js";
 import { Cockpit } from "./cockpit.js";
 import { CockpitControls } from "./cockpitControls.js";
 import { ThrottleQuadrant } from "./throttleQuadrant.js";
+import { RudderPedals } from "./rudderPedals.js";
 
 // ---------------------------------------------------------------------------
 // Bootstrap: renderer, scene, cameras, fixed-step loop.
@@ -63,6 +64,10 @@ const cockpitControls = new CockpitControls(aircraftGroup);
 // Throttle quadrant (Phase 6, step 2): left-console throttle lever driven by
 // the live model.throttle value; mixture knob is static detail (not physics).
 const throttleQuadrant = new ThrottleQuadrant(aircraftGroup);
+
+// Rudder pedals (Phase 6, step 3): floor toe pedals animated from the smoothed
+// controlState.rudder (the same yaw input that drives the rudder surface).
+const rudderPedals = new RudderPedals(aircraftGroup);
 
 // Pilot eye framing for the cockpit camera. The seat-derived anchor places the
 // eye at the pilot's seat, but the instrument panel face is centred on the
@@ -297,6 +302,9 @@ function updateAircraftVisuals(dt) {
   // Throttle lever tracks the live engine power state.
   throttleQuadrant.update(model.throttle);
 
+  // Rudder pedals mirror the smoothed yaw input (left pedal for yaw left).
+  rudderPedals.update(controlState);
+
   // Flaps ease toward the selected setting and deploy downward
   flapDeploy += (FLAP_SETTINGS[flapIndex] - flapDeploy) * (1 - Math.exp(-4 * dt));
   if (parts.flaps) parts.flaps.rotation.y = flapDeploy * FLAP_MAX;
@@ -432,6 +440,7 @@ window.__simDebug = {
   cockpit,
   cockpitControls,
   throttleQuadrant,
+  rudderPedals,
   renderer,
   scene,
   camera,
