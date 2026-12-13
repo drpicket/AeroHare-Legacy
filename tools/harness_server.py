@@ -8,7 +8,7 @@ import http.server
 import socketserver
 import os
 
-PORT = 8002
+PORT = 8000  # authoritative AeroHare dev server port (all browser harnesses use :8000)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
