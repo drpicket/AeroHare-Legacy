@@ -31,6 +31,10 @@
 //     starter draw during cranking, and alternator charging when running.
 // ---------------------------------------------------------------------------
 
+// Mechanical horsepower -> watts. Used to express rated shaft power in SI units
+// for the propeller thrust model (T = eta * P_shaft / V).
+export const HP_TO_W = 745.7;
+
 export const ENGINE_CONFIG = {
   // --- Verified reference values ---
   ratedPowerHp: 160,           // POH Section 5 / Wikipedia (O-320 family)
@@ -92,6 +96,7 @@ export class EngineModel {
     this.batteryCharge = 1.0;      // fully charged battery at start
     this.busVoltage = this.cfg.nominalVoltage;
     this.crankElapsed = 0;
+    this.shaftPowerW = 0; // shaft power output (W); throttle-as-power approximation
 
     // Derived torque constants for the fixed-pitch propeller balance.
     const prop = this.cfg.propDragCoeff;
@@ -181,6 +186,9 @@ export class EngineModel {
   }
 
   _stepCranking(dt) {
+    // No shaft power during cranking (starter only; engine not yet combusting).
+    this.shaftPowerW = 0;
+
     // Battery depleted mid-crank -> starter cannot sustain cranking.
     if (this.batteryCharge <= 0) {
       this.state = "OFF";
@@ -224,13 +232,24 @@ export class EngineModel {
     const factor = 1 - Math.exp(-dt / this.cfg.engineResponseTime);
     this.rpm += (rpmEq - this.rpm) * factor;
 
-    // Fuel consumption tied to engine power demand (throttle -> BSFC x BHP).
+    // Shaft power output: the throttle lever is the power demand proxy. Rated
+    // 160 BHP at full throttle; shaft power scales linearly with throttle
+    // (documented approximation). Nonnegative and capped at rated power. The
+    // RPM torque balance above is kept conceptually separate from this output.
+    const demand = Math.min(1, Math.max(0, throttleDemand));
+    this.shaftPowerW = demand * this.cfg.ratedPowerHp * HP_TO_W;
+
+    // Fuel consumption tied to shaft power (BSFC x BHP). Consistent with the
+    // shaft-power model above: fuel flow = bsfc * (shaftPowerW / HP_TO_W).
     const flow = this._fuelFlowGalPerHour(throttleDemand);
     this.fuelUsableGal -= flow * dt / 3600;
     if (this.fuelUsableGal < 0) this.fuelUsableGal = 0;
   }
 
   _stepOff(dt) {
+    // Engine off: no shaft power output.
+    this.shaftPowerW = 0;
+
     // Spool down toward zero.
     const factor = 1 - Math.exp(-dt / this.cfg.engineResponseTime);
     this.rpm += (0 - this.rpm) * factor;
@@ -249,6 +268,13 @@ export class EngineModel {
   // --- Readouts ---
   isRunning() {
     return this.state === "RUNNING";
+  }
+
+  // Shaft power output in watts. Nonnegative, capped at rated power, and zero
+  // when the engine is not running. Throttle-as-power approximation: shaft power
+  // scales linearly with throttle demand (see _stepRunning).
+  shaftPowerWatts() {
+    return this.state === "RUNNING" ? this.shaftPowerW : 0;
   }
 
   fuelRemainingGal() {

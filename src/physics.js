@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
-import { EngineModel, ENGINE_CONFIG } from "./engine.js";
+import { EngineModel, ENGINE_CONFIG, HP_TO_W } from "./engine.js";
 
 // ---------------------------------------------------------------------------
 // FlightModel: lightweight but believable flight dynamics.
@@ -18,6 +18,14 @@ import { EngineModel, ENGINE_CONFIG } from "./engine.js";
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
+
+// Rated shaft power (W) and the static-transition velocity for the propeller
+// thrust model. STATIC_THRUST_V is the effective velocity at which ideal thrust
+// (eta*P/V) equals the static thrust cap; it makes thrust saturate smoothly
+// toward the static limit as speed -> 0, avoiding division by zero. Derived from
+// rated power and thrustMax; provisional tuning value.
+const RATED_POWER_W = ENGINE_CONFIG.ratedPowerHp * HP_TO_W;
+const STATIC_THRUST_V = CONFIG.propEfficiency * RATED_POWER_W / CONFIG.thrustMax;
 
 export class FlightModel {
   constructor(heightFn) {
@@ -241,14 +249,19 @@ export class FlightModel {
     }
   }
 
-  // Engine-derived thrust. Scales linearly with engine RPM relative to rated
-  // RPM, gated on the engine actually running. Idle RPM yields a small but
-  // nonzero thrust (a running fixed-pitch prop still produces some thrust),
-  // which is physically plausible for taxi operations.
+  // Engine-derived thrust from shaft power (not RPM). Propeller efficiency eta
+  // converts shaft power to thrust: T = eta * P_shaft / V at airspeed V. A smooth
+  // static transition uses effective velocity sqrt(V^2 + STATIC_THRUST_V^2), so
+  // thrust saturates toward the static cap as speed -> 0 with no division by zero.
+  // Zero thrust when the engine is not running or shaft power is zero (idle).
   _engineThrust() {
     if (!this.engine.isRunning()) return 0;
-    const frac = THREE.MathUtils.clamp(this.engine.rpm / ENGINE_CONFIG.ratedRPM, 0, 1);
-    return CONFIG.thrustMax * frac;
+    const P = this.engine.shaftPowerWatts();
+    if (P <= 0) return 0;
+    const eta = CONFIG.propEfficiency;
+    const speed = this.airspeed();
+    const vEff = Math.sqrt(speed * speed + STATIC_THRUST_V * STATIC_THRUST_V);
+    return eta * P / vEff;
   }
 
   drainEvents() {

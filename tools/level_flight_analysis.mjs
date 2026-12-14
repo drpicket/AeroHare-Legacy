@@ -5,9 +5,18 @@
 //   drag = (cd0 + cdInduced*CL^2) * V^2
 // Finds V where thrust == drag.
 import { CONFIG } from "../src/config.js";
-import { EngineModel, ENGINE_CONFIG } from "../src/engine.js";
+import { EngineModel, ENGINE_CONFIG, HP_TO_W } from "../src/engine.js";
 
 const W = CONFIG.mass * CONFIG.gravity;
+
+// Static-transition velocity for the power-based propeller thrust model.
+const V_STATIC = CONFIG.propEfficiency * ENGINE_CONFIG.ratedPowerHp * HP_TO_W / CONFIG.thrustMax;
+
+function propThrust(engine, V) {
+  const P = engine.shaftPowerWatts();
+  if (P <= 0) return 0;
+  return CONFIG.propEfficiency * P / Math.sqrt(V * V + V_STATIC * V_STATIC);
+}
 
 function startup(engine) {
   // Startup sequence: master -> ignition -> starter, then let RPM reach idle.
@@ -26,7 +35,7 @@ function equilibriumSpeed(throttle) {
     engine.throttle = throttle;
     for (let i = 0; i < 600; i++) engine.step(1 / 120, throttle, V);
     const rpm = engine.rpm;
-    const thrust = CONFIG.thrustMax * Math.min(rpm / ENGINE_CONFIG.ratedRPM, 1);
+    const thrust = propThrust(engine, V);
     const CL = W / (CONFIG.liftCoeff * V * V);
     const drag = (CONFIG.cd0 + CONFIG.cdInduced * CL * CL) * V * V;
     rows.push({ V, rpm, thrust, drag, net: thrust - drag });
@@ -57,7 +66,7 @@ const V = 57.78;
 const engine = new EngineModel();
 startup(engine);
 for (let i = 0; i < 600; i++) engine.step(1 / 120, 0.66, V);
-const thrust = CONFIG.thrustMax * Math.min(engine.rpm / ENGINE_CONFIG.ratedRPM, 1);
+const thrust = propThrust(engine, V);
 const CL = W / (CONFIG.liftCoeff * V * V);
 const drag = (CONFIG.cd0 + CONFIG.cdInduced * CL * CL) * V * V;
 console.log(`at cruise V=57.78, throttle 0.66: RPM ${engine.rpm.toFixed(0)}, ` +

@@ -5,7 +5,8 @@ export const CONFIG = {
   // Aircraft
   mass: 1100,            // kg
   gravity: 9.81,         // m/s^2
-  thrustMax: 3600,       // N at full throttle
+  thrustMax: 3600,       // N — static thrust cap at rated power (provisional tuning value)
+  propEfficiency: 0.70,  // propeller efficiency eta for T = eta * P_shaft / V (provisional)
   gearHeight: 1.1,       // wheel radius + strut, m above ground contact
 
   // Aerodynamics (lift/drag coefficients fold density + wing area)
@@ -13,7 +14,11 @@ export const CONFIG = {
   clSlope: 6.0,          // CL = clSlope * alpha (below stall)
   alphaStall: 0.32,      // rad (~18 deg) — angle of attack stall threshold
   stallSpeed: 15,        // m/s — lowairspeed warning threshold
-  cd0: 2.0,             // parasitic drag coefficient
+  // Parasitic drag coefficient reconciled to real C172 parasitic drag expressed
+  // in the sim's lumped units (~0.34). Full aerodynamic reconciliation (liftCoeff
+  // = 0.5*rho*S, cdInduced from real induced drag) is deferred: it would break
+  // established takeoff/stall behaviour and tests. Smallest defensible change.
+  cd0: 0.34,            // parasitic drag coefficient
   cdInduced: 3.0,        // induced drag coefficient (CL^2 term)
   stallDragMult: 2.5,    // drag multiplier while stalled
 

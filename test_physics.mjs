@@ -11,12 +11,22 @@ function check(name, cond) {
   if (!cond) failures++;
 }
 
+// Helper: run the C172 startup sequence (master battery -> ignition -> starter)
+// so the engine reaches RUNNING and produces thrust. The game starts the engine
+// via discrete keys (M/I/O); headless tests must do the same explicitly.
+function startEngine(model) {
+  model.engine.setMaster(true);
+  model.engine.setIgnition(true);
+  model.engine.startEngine();
+}
+
 // --- Grounded start ---
 const model = new FlightModel(terrainHeight);
 check("starts grounded on runway", model.grounded === true);
 check("starts at airport elevation", Math.abs(model.pos.y - C.airportElev - C.gearHeight) < 0.01);
 
 // --- Takeoff: full throttle + pull back ---
+startEngine(model);
 model.throttle = 1;
 const input = { pitch: 1, roll: 0, yaw: 0, brake: false };
 let airborneTime = -1;
@@ -41,6 +51,7 @@ check("stalls at high angle of attack", stallModel.stalled);
 
 // --- Landing: takeoff then gentle descent ---
 const landModel = new FlightModel(terrainHeight);
+startEngine(landModel);
 landModel.throttle = 1;
 const pull = { pitch: 1, roll: 0, yaw: 0, brake: false };
 for (let t = 0; t < 30; t += dt) {
@@ -81,6 +92,7 @@ const turnModel = new FlightModel(terrainHeight);
 turnModel.pos.set(0, C.airportElev + 200, 0);
 turnModel.vel.set(0, 0, -30);
 turnModel.quat.identity();
+startEngine(turnModel);
 turnModel.throttle = 1;
 const turnInput = { pitch: 0.3, roll: 1, yaw: 0, brake: false };
 const headingStart = turnModel.headingDeg();

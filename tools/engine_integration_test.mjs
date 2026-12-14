@@ -77,10 +77,18 @@ check("RPM converges to idle (~1800) at throttle 0", () => {
   if (!idleOk) throw new Error(`rpm=${idleRpm}`);
 });
 
-// --- Check 4: thrust is nonzero while running (gated on engine state) ---
-const thrustRunning = await page.evaluate(() => window.__simDebug.model._engineThrust());
-check("thrust is nonzero while engine running", () => {
-  if (thrustRunning <= 0) throw new Error(`thrust=${thrustRunning}`);
+// --- Check 4: thrust is zero at idle throttle (shaft power = 0 under the
+//     throttle-as-power approximation), and nonzero once throttle is advanced. ---
+const idleThrust = await page.evaluate(() => window.__simDebug.model._engineThrust());
+check("thrust is zero at idle throttle (zero shaft power)", () => {
+  if (idleThrust !== 0) throw new Error(`thrust=${idleThrust}, expected 0 at throttle 0`);
+});
+await page.evaluate(() => { window.__simDebug.model.throttle = 0.5; });
+// Shaft power is recomputed on the next physics step; wait for it to advance.
+await waitFor(page, () => window.__simDebug.engine.shaftPowerWatts() > 0, 10000);
+const halfThrust = await page.evaluate(() => window.__simDebug.model._engineThrust());
+check("thrust is nonzero once throttle is advanced", () => {
+  if (halfThrust <= 0) throw new Error(`thrust=${halfThrust}`);
 });
 
 // --- Check 5: throttle 1 -> RPM converges to the fixed-pitch torque-balance
@@ -102,11 +110,23 @@ check("RPM converges to fixed-pitch torque-balance equilibrium at throttle 1", (
   if (!ratedOk) throw new Error(`rpm=${ratedRpm}`);
 });
 
-// --- Check 6: thrust scales with engine RPM fraction (not raw throttle) ---
-const thrustAtRated = await page.evaluate(() => window.__simDebug.model._engineThrust());
-check("thrust scales with engine RPM fraction", () => {
-  // thrustMax * (rpm/ratedRPM); at rated RPM thrust ≈ thrustMax.
-  if (thrustAtRated <= 0) throw new Error(`thrust=${thrustAtRated}`);
+// --- Check 6: thrust follows the power-based propeller model T = eta*P/vEff,
+//     with the smooth static transition (not an RPM fraction). ---
+const thrustCheck = await page.evaluate(() => {
+  const m = window.__simDebug.model;
+  const e = window.__simDebug.engine;
+  const P = e.shaftPowerWatts();
+  const V = m.airspeed();
+  const eta = 0.70; // CONFIG.propEfficiency
+  const vStatic = eta * 160 * 745.7 / 3600; // CONFIG-derived static transition
+  const vEff = Math.sqrt(V * V + vStatic * vStatic);
+  const expected = P > 0 ? eta * P / vEff : 0;
+  return { actual: m._engineThrust(), expected, P, V };
+});
+check("thrust matches power-based propeller model T = eta*P/vEff", () => {
+  if (Math.abs(thrustCheck.actual - thrustCheck.expected) > 1) {
+    throw new Error(`actual=${thrustCheck.actual} expected=${thrustCheck.expected.toFixed(1)}`);
+  }
 });
 
 // --- Check 7: propeller spin rate is proportional to engine RPM ---
