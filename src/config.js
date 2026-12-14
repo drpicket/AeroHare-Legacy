@@ -19,6 +19,10 @@ export const CONFIG = {
   // = 0.5*rho*S, cdInduced from real induced drag) is deferred: it would break
   // established takeoff/stall behaviour and tests. Smallest defensible change.
   cd0: 0.34,            // parasitic drag coefficient
+  // Induced drag verified consistent with the lumped scheme (tools/induced_drag_analysis.mjs):
+  // with liftCoeff=60 folding 0.5*rho*S, C_Di = CL^2/(pi*AR*e) gives cdInduced
+  // ~3.8 (e=0.8) or ~3.1 (elliptic e=1); cruise equilibrium barely shifts (~0.4%).
+  // Kept at 3.0 as deliberate gameplay tuning consistent with the lumped scheme.
   cdInduced: 3.0,        // induced drag coefficient (CL^2 term)
   stallDragMult: 2.5,    // drag multiplier while stalled
 
