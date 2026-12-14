@@ -57,3 +57,23 @@ build/
 Thumbs.db
 .vscode/
 .idea/
+
+# Blender backup files (keep original .blend project files)
+*.blend1
+*.blend2
+*.blend@
+
+# Temporary editor files
+*.swp
+*.swo
+*~
+
+# macOS resource-fork metadata
+._*
+.AppleDouble
+.LSOverride
+
+# Browser automation artifacts (if generated locally)
+playwright-report/
+test-results/
+.nyc_output/
