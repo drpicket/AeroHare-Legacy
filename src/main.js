@@ -49,7 +49,7 @@ const parts = aircraft.parts;
 scene.add(aircraftGroup);
 
 if (aircraft.placeholder) {
-  console.warn("[SkyHaul] Aircraft is a NON-PRODUCTION placeholder: " + aircraft.reason);
+  console.warn("[AeroHare] Aircraft is a NON-PRODUCTION placeholder: " + aircraft.reason);
 }
 
 // Cockpit camera anchor from the loaded model, or fallback.

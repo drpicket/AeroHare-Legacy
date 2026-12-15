@@ -84,9 +84,9 @@ export class Cockpit {
     // Face coords are fixed from the assessment; Panel_0 presence is only used
     // for a debug log. (Keeps placement deterministic across model variants.)
     if (panel) {
-      console.log("[SkyHaul] Cockpit anchored to Panel_0");
+      console.log("[AeroHare] Cockpit anchored to Panel_0");
     } else {
-      console.warn("[SkyHaul] Cockpit: Panel_0 not found; using assessment coords");
+      console.warn("[AeroHare] Cockpit: Panel_0 not found; using assessment coords");
     }
   }
 

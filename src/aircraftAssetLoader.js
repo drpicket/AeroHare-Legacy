@@ -182,7 +182,7 @@ export class AircraftAssetLoader {
     const scaleOk = this._validateScale(size, model);
     if (!scaleOk) {
       console.warn(
-        `[SkyHaul] Aircraft '${model.id}' scale mismatch: computed span ${size.x.toFixed(2)} m, ` +
+        `[AeroHare] Aircraft '${model.id}' scale mismatch: computed span ${size.x.toFixed(2)} m, ` +
         `length ${size.z.toFixed(2)} m vs published ${model.dimensions.span} m / ${model.dimensions.length} m.`
       );
     }
@@ -251,7 +251,7 @@ export class AircraftAssetLoader {
       }
     });
     if (hidden > 0) {
-      console.log(`[SkyHaul] Hid ${hidden} cockpit occlusion mesh(es) (black blockers_mat)`);
+      console.log(`[AeroHare] Hid ${hidden} cockpit occlusion mesh(es) (black blockers_mat)`);
     }
   }
 
@@ -272,7 +272,7 @@ export class AircraftAssetLoader {
     const anchor = cockpitAnchorFromSeatCenters(seatCenters);
     if (!anchor) {
       console.warn(
-        `[SkyHaul] Aircraft '${model.id}': no SeatMounts nodes found; ` +
+        `[AeroHare] Aircraft '${model.id}': no SeatMounts nodes found; ` +
         "using default cockpit anchor heuristic.");
       return this._defaultCockpitAnchor(model);
     }
