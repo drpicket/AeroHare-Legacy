@@ -1,51 +1,48 @@
-// Induced-drag reconciliation analysis for the lumped-coefficient scheme.
+// Induced-drag reconciliation analysis for the dynamic-pressure scheme.
 //
-// The sim folds density + wing area into liftCoeff (L = liftCoeff * V^2 * CL),
-// so liftCoeff plays the role of 0.5*rho*S. Drag is D = (cd0 + cdInduced*CL^2)*V^2.
+// Lift:  L = 0.5*rho(h)*S*V^2*CL, drag: D = 0.5*rho*S*V^2*(cd0 + cdInduced*CL^2).
+// The 0.5*rho*S factor is explicit (CONFIG.wingArea + airDensity), so induced
+// drag coefficient maps directly: cdInduced = 1/(pi*AR*e) for elliptic loading.
 //
 // Real induced drag force:  D_i = 0.5*rho*S * V^2 * C_Di,  with C_Di = CL^2/(pi*AR*e).
-// Since liftCoeff = 0.5*rho*S, the 0.5*rho*S factor is exactly liftCoeff, so:
-//   D_i = liftCoeff * V^2 * CL^2 / (pi*AR*e)
-// Matching the sim's induced term cdInduced*CL^2*V^2 gives:
-//   cdInduced = liftCoeff / (pi*AR*e)   (no rho factor: liftCoeff already folds it)
-//
-// This script computes that value for real Cessna 172 aerodynamics and compares
-// it to the current gameplay tuning value (cdInduced = 3.0), then checks the
-// cruise equilibrium impact.
+// This script computes the consistent value for real Cessna 172 aerodynamics and
+// compares it to the current gameplay tuning value (cdInduced = 3.0), then checks
+// the cruise equilibrium impact.
 
 import { CONFIG } from "../src/config.js";
 import { EngineModel, ENGINE_CONFIG, HP_TO_W } from "../src/engine.js";
+import { airDensity } from "../src/atmosphere.js";
 
-const rho = 1.225;            // kg/m^3, sea-level standard atmosphere
+const rho = airDensity(CONFIG.airportElev);   // kg/m^3 at airport elevation
 const W = CONFIG.mass * CONFIG.gravity;
 
 // Real Cessna 172 aerodynamic parameters (approximate, documented as such).
-const wingArea = 15.5;        // m^2
+const wingAreaReal = 15.5;    // m^2 (POH); sim uses CONFIG.wingArea
 const wingspan = 9.84;        // m (~32.4 ft)
-const aspectRatio = (wingspan * wingspan) / wingArea;   // ~6.25
+const aspectRatio = (wingspan * wingspan) / wingAreaReal;   // ~6.25
 const spanEfficiency = 0.8;   // Lindach-style wing/fuselage efficiency factor
 const cd0Real = 0.04;         // real parasitic drag coefficient (approximate)
 
-// Real 0.5*rho*S for the C172 (the "true" liftCoeff if not inflated).
-const realHalfRhoS = 0.5 * rho * wingArea;   // ~9.47 N per (m/s)^2
+// Sim's explicit 0.5*rho*S from CONFIG.wingArea.
+const simHalfRhoS = 0.5 * rho * CONFIG.wingArea;
+const realHalfRhoS = 0.5 * rho * wingAreaReal;   // ~9.47 N per (m/s)^2
 
 console.log("=== Real Cessna 172 aerodynamic parameters ===");
-console.log(`wing area S        = ${wingArea} m^2`);
+console.log(`wing area S        = ${CONFIG.wingArea} m^2 (sim), real POH ${wingAreaReal} m^2`);
 console.log(`wingspan b         = ${wingspan} m`);
 console.log(`aspect ratio AR    = ${aspectRatio.toFixed(2)}`);
 console.log(`span efficiency e  = ${spanEfficiency}`);
-console.log(`real 0.5*rho*S     = ${realHalfRhoS.toFixed(2)} (vs sim liftCoeff=${CONFIG.liftCoeff})`);
+console.log(`sim 0.5*rho*S      = ${simHalfRhoS.toFixed(2)} (rho=${rho.toFixed(4)} kg/m^3)`);
+console.log(`real 0.5*rho*S     = ${realHalfRhoS.toFixed(2)}`);
 
-// Aerodynamically-consistent cdInduced given the sim's inflated liftCoeff.
-const cdInducedConsistent = CONFIG.liftCoeff / (Math.PI * aspectRatio * spanEfficiency);
-console.log(`\ncdInduced consistent with sim liftCoeff=${CONFIG.liftCoeff}: ${cdInducedConsistent.toFixed(2)}`);
+// Aerodynamically-consistent cdInduced: induced drag coefficient alone.
+const cdInducedConsistent = 1 / (Math.PI * aspectRatio * spanEfficiency);
+console.log(`\ncdInduced consistent with elliptic loading (e=${spanEfficiency}): ${cdInducedConsistent.toFixed(2)}`);
 console.log(`current gameplay cdInduced: ${CONFIG.cdInduced}`);
 
-// Elliptic (e=1) reference and real-liftCoeff reference.
-const cdInducedElliptic = CONFIG.liftCoeff / (Math.PI * aspectRatio);
+// Elliptic (e=1) reference.
+const cdInducedElliptic = 1 / (Math.PI * aspectRatio);
 console.log(`cdInduced with elliptic e=1: ${cdInducedElliptic.toFixed(2)}`);
-const cdInducedRealLift = realHalfRhoS / (Math.PI * aspectRatio * spanEfficiency);
-console.log(`cdInduced if liftCoeff were real 0.5*rho*S (${realHalfRhoS.toFixed(2)}): ${cdInducedRealLift.toFixed(2)}`);
 
 // Cruise equilibrium check: find V where thrust == drag for a couple throttles.
 const V_STATIC = CONFIG.propEfficiency * ENGINE_CONFIG.ratedPowerHp * HP_TO_W / CONFIG.thrustMax;
@@ -71,8 +68,8 @@ function equilibrium(throttle, cdInduced) {
     engine.throttle = throttle;
     for (let i = 0; i < 600; i++) engine.step(1 / 120, throttle, V);
     const thrust = propThrust(engine, V);
-    const CL = W / (CONFIG.liftCoeff * V * V);
-    const drag = (CONFIG.cd0 + cdInduced * CL * CL) * V * V;
+    const CL = W / (simHalfRhoS * V * V);
+    const drag = simHalfRhoS * V * V * (CONFIG.cd0 + cdInduced * CL * CL);
     rows.push({ V, thrust, drag, net: thrust - drag });
   }
   for (let i = 1; i < rows.length; i++) {

@@ -1,12 +1,15 @@
 import * as THREE from "three";
 import { CONFIG } from "./config.js";
 import { EngineModel, ENGINE_CONFIG, HP_TO_W } from "./engine.js";
+import { airDensity } from "./atmosphere.js";
 
 // ---------------------------------------------------------------------------
 // FlightModel: lightweight but believable flight dynamics.
 //
-// Linear forces: thrust (along nose), lift (along wing up, scaled by v^2 and
-// angle of attack), drag (opposing velocity, parasitic + induced), gravity.
+// Linear forces: thrust (along nose), lift (along wing up, scaled by dynamic
+// pressure 0.5*rho(h)*S*v^2 and angle of attack), drag (opposing velocity,
+// parasitic + induced), gravity. Air density rho(h) comes from the ISA
+// atmosphere model and is applied once in the dynamic-pressure term.
 // Angular dynamics: smoothed rate targets from control inputs, plus a nose
 // alignment ("weathering") torque that makes the aircraft naturally follow its
 // flight path — this yields coordinated banking turns and pitch stability.
@@ -104,9 +107,13 @@ export class FlightModel {
       CL = Math.max(CONFIG.clSlope * CONFIG.alphaStall - excess * 10.0, 0.05);
     }
 
-    const q = speed * speed;
-    const lift = CONFIG.liftCoeff * q * CL;
-    let drag = (CONFIG.cd0 + CONFIG.cdInduced * CL * CL) * q;
+    // Dynamic pressure term 0.5*rho(h)*S*v^2 [N]. Air density is computed once
+    // from altitude and shared by lift and drag — rho appears exactly once, so
+    // there is no double-counting.
+    const rho = airDensity(this.pos.y);
+    const qDyn = 0.5 * rho * CONFIG.wingArea * speed * speed;
+    const lift = qDyn * CL;
+    let drag = qDyn * (CONFIG.cd0 + CONFIG.cdInduced * CL * CL);
     if (input.brake && !this.grounded) drag *= CONFIG.stallDragMult; // airbrakes
     if (this.stalled) drag *= CONFIG.stallDragMult;
 
@@ -161,7 +168,12 @@ export class FlightModel {
     // and scaled by pitch margin so a straight pull-back stays wings-level.
     // Sign follows bank direction (rollTarget = -input.roll * rollAuthority),
     // so pulling back reinforces the current bank instead of fighting it.
-    if (airborne && speed > CONFIG.stallSpeed && input.roll !== 0) {
+    // Stall speed emerges from lift capability at the current air density:
+    // V_stall = sqrt(2*m*g / (rho*S*CL_max)). The roll-coupling gate tracks it
+    // so control effectiveness stays consistent with the aerodynamic model.
+    const CL_max = CONFIG.clSlope * CONFIG.alphaStall;
+    const stallSpeed = Math.sqrt(2 * CONFIG.mass * CONFIG.gravity / (rho * CONFIG.wingArea * CL_max));
+    if (airborne && speed > stallSpeed && input.roll !== 0) {
       this.angularVel.z -= Math.sign(input.roll) * input.pitch * CONFIG.pitchAuthority * pitchMargin * CONFIG.rollCouple * speedFactor * dt;
     }
 
@@ -169,7 +181,9 @@ export class FlightModel {
     // This gives pitch stability and makes banked turns coordinated.
     const alignAxis = new THREE.Vector3().crossVectors(f, vDir);
     alignAxis.applyQuaternion(_q1.copy(this.quat).invert());
-    const qFactor = Math.min(q / 900, 1.5);
+    // Weathering torque scales with squared airspeed (control-effectiveness proxy),
+    // capped so it stays bounded at high speed.
+    const qFactor = Math.min(speed * speed / 900, 1.5);
     this.angularVel.x += alignAxis.x * CONFIG.alignK * qFactor * dt;
     this.angularVel.y += alignAxis.y * CONFIG.alignK * qFactor * dt;
     this.angularVel.z += alignAxis.z * CONFIG.alignK * qFactor * dt * 0.3;

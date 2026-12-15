@@ -9,21 +9,17 @@ export const CONFIG = {
   propEfficiency: 0.70,  // propeller efficiency eta for T = eta * P_shaft / V (provisional)
   gearHeight: 1.1,       // wheel radius + strut, m above ground contact
 
-  // Aerodynamics (lift/drag coefficients fold density + wing area)
-  liftCoeff: 60,         // L = liftCoeff * v^2 * CL
+  // Aerodynamics — physical dynamic-pressure form: L = 0.5*rho(h)*S*v^2*CL.
+  // Air density rho(h) comes from src/atmosphere.js (ISA troposphere model) and
+  // is applied once in the dynamic-pressure term, so lift and drag share it
+  // without double-counting. Coefficients below are dimensionless.
+  wingArea: 16.4,        // m^2 — Cessna 172 wing area
   clSlope: 6.0,          // CL = clSlope * alpha (below stall)
   alphaStall: 0.32,      // rad (~18 deg) — angle of attack stall threshold
-  stallSpeed: 15,        // m/s — lowairspeed warning threshold
-  // Parasitic drag coefficient reconciled to real C172 parasitic drag expressed
-  // in the sim's lumped units (~0.34). Full aerodynamic reconciliation (liftCoeff
-  // = 0.5*rho*S, cdInduced from real induced drag) is deferred: it would break
-  // established takeoff/stall behaviour and tests. Smallest defensible change.
-  cd0: 0.34,            // parasitic drag coefficient
-  // Induced drag verified consistent with the lumped scheme (tools/induced_drag_analysis.mjs):
-  // with liftCoeff=60 folding 0.5*rho*S, C_Di = CL^2/(pi*AR*e) gives cdInduced
-  // ~3.8 (e=0.8) or ~3.1 (elliptic e=1); cruise equilibrium barely shifts (~0.4%).
-  // Kept at 3.0 as deliberate gameplay tuning consistent with the lumped scheme.
-  cdInduced: 3.0,        // induced drag coefficient (CL^2 term)
+  // Parasitic drag coefficient (dimensionless), real C172 ~0.03-0.04.
+  cd0: 0.034,
+  // Induced drag coefficient = 1/(pi*AR*e), AR~6.2, e~0.8 -> ~0.0643.
+  cdInduced: 0.0643,
   stallDragMult: 2.5,    // drag multiplier while stalled
 
   // Angular dynamics
