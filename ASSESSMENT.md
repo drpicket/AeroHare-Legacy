@@ -1,11 +1,11 @@
-# SkyHaul / SkyForge Flight Simulator — Comprehensive Assessment
+# AeroHare Flight Simulator — Comprehensive Assessment
 
 **Scope:** Full read-only assessment of the browser flight simulator. Constraints honored: no major rewrite, no asset downloads, no destructive changes.
 
 **Verification performed**
 - `node --check` on all 10 `src/*.js` modules → all parse clean.
-- `test_physics.mjs` → **14/14 checks pass** (takeoff, stall, landing, crash, coordinated turn, brakes).
-- `debug_physics.mjs` → takeoff at ~8.5 s, climb established, cruise ~22.6 m/s.
+- `tests/physics/test_physics.mjs` → **14/14 checks pass** (takeoff, stall, landing, crash, coordinated turn, brakes).
+- `debug_physics.mjs` (removed during test cleanup) → takeoff at ~8.5 s, climb established, cruise ~22.6 m/s.
 - Headless `loadAircraft("cessna172","high")` → placeholder path confirmed (`placeholder:true`, honest license reason, group/parts/cockpitAnchor present).
 - Vendor wiring confirmed: Three.js **r160**, `GLTFLoader` + `BufferGeometryUtils` vendored under `vendor/jsm/`, importing `three` resolved via the importmap to `vendor/three.module.js`.
 - Aerodynamic figures computed from `config.js`.
@@ -66,7 +66,7 @@
 1. **`_findParts` doc/impl mismatch** (`aircraftAssetLoader.js`): comment claims case-insensitive name matching, but `getObjectByName` is case-sensitive.
 2. **Cockpit anchor fallback** (`aircraftAssetLoader.js` L108): if a real GLB lacks a cockpit node, `parts.cockpit` is null → `new THREE.Object3D()` at origin (0,0,0), placing the cockpit camera inside the fuselage. Should offset or warn.
 3. **`scaleOk` unused** (`aircraftAssetLoader.js`): computed but never surfaced to warn on mismatched scale.
-4. **Pitch→roll coupling sign** (`physics.js` L144–146): **Fixed.** The coupling now follows bank direction (`-Math.sign(input.roll) * input.pitch * ...`), so pulling back reinforces the current bank symmetrically instead of always pushing +z. Straight-ahead pitch stays gated off. Verified by `test_coupling.mjs` (5/5) and all physics tests (14/14).
+4. **Pitch→roll coupling sign** (`physics.js` L144–146): **Fixed.** The coupling now follows bank direction (`-Math.sign(input.roll) * input.pitch * ...`), so pulling back reinforces the current bank symmetrically instead of always pushing +z. Straight-ahead pitch stays gated off. Verified by `tests/physics/test_coupling.mjs` (5/5) and all physics tests (14/14).
 5. **Pause doesn't freeze visuals** (`main.js` loop): `updateAircraftVisuals`/`updateCamera` run even when paused, so prop/gear/camera animate while physics is frozen.
 6. **`resetFlight` doesn't reset `chasePos`** (`main.js`): chase camera lags after reset.
 7. Top-level `await` in `main.js` — fine for browser ESM but prevents reuse in non-await contexts; acceptable.

@@ -1,10 +1,17 @@
+
 {
-  "name": "flight-sim",
+  "name": "AeroHare",
   "type": "module",
   "imports": {
     "three": "./vendor/three.module.js"
   },
   "scripts": {
-    "serve": "python3 -m http.server 8000"
+    "serve": "python3 -m http.server 8000",
+    "tauri": "tauri",
+    "test": "node tests/physics/test_physics.mjs && node tests/physics/test_coupling.mjs && node tests/regression/test_bugs.mjs && node tests/regression/test_cockpit_anchor.mjs && node tests/regression/test_control_surfaces.mjs && node tests/regression/test_gltf_orientation.mjs && node tests/regression/test_camera.mjs && node tests/regression/test_lookat.mjs && node tests/regression/cockpit_gauge_test.mjs && node tests/engine/engine_test.mjs && node tests/engine/thrust_model_test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
   }
 }
+

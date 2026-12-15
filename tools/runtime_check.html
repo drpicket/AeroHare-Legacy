@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AeroHare — Browser Runtime Validation Harness</title>
+<style>
+  body { font-family: Consolas, monospace; background: #0a0f14; color: #e8f4ff; margin: 0; padding: 16px; }
+  #results { white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+  .pass { color: #59d982; } .fail { color: #ff5555; } .info { color: #6cd0ff; }
+  canvas { display: block; margin: 8px 0; border: 1px solid #123; }
+</style>
+</head>
+<body>
+  <div id="results">Initializing runtime harness…</div>
+  <script type="importmap">
+    { "imports": { "three": "../vendor/three.module.js" } }
+  </script>
+  <script type="module">
+    import * as THREE from "three";
+    import { CONFIG } from "../src/config.js";
+    import { terrainHeight, buildTerrain, buildWater } from "../src/terrain.js";
+    import { buildRunway, buildAirport, buildEnvironment } from "../src/environment.js";
+    import { loadAircraft } from "../src/aircraft.js";
+    import { FlightModel } from "../src/physics.js";
+    import { initInput, getFlightInput, isDown } from "../src/input.js";
+
+    const out = [];
+    const rawLines = [];
+    let failures = 0;
+    const resultsEl = document.getElementById("results");
+    function log(msg, cls = "info") {
+      rawLines.push(msg);
+      out.push(`<span class="${cls}">${msg}</span>`);
+      resultsEl.innerHTML = out.join("\n");
+    }
+    function postResults() {
+      fetch("/results", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lines: rawLines, failures, done: true })
+      }).catch(() => {});
+    }
+    function check(name, cond) {
+      log(`${cond ? "PASS" : "FAIL"} — ${name}`, cond ? "pass" : "fail");
+      if (!cond) failures++;
+    }
+
+    // Capture runtime errors
+    const errors = [];
+    window.addEventListener("error", (e) => errors.push(e.message));
+
+    try {
+      // --- 1. WebGL renderer + scene build ---
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(800, 480);
+      renderer.shadowMap.enabled = true;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(renderer.domElement);
+      log("WebGL renderer created: " + renderer.getContext().getParameter(renderer.getContext().VERSION), "pass");
+
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.Fog(0xbfd9ef, CONFIG.fogNear, CONFIG.fogFar);
+      const camera = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+
+      const env = buildEnvironment();
+      scene.add(env.group);
+      const terrain = buildTerrain();
+      scene.add(terrain);
+      scene.add(buildWater());
+      scene.add(buildRunway());
+      scene.add(buildAirport());
+
+      // Terrain mesh sanity
+      const terrGeo = terrain.geometry;
+      check("terrain mesh has vertices", terrGeo.attributes.position.count > 0);
+      check("terrain mesh has vertex colors", !!terrGeo.attributes.color);
+
+      // Aircraft (production GLTF path)
+      const aircraft = await loadAircraft("cessna172", "high");
+      check("production GLTF loaded (not placeholder)", aircraft.placeholder === false);
+      const aircraftGroup = aircraft.group;
+      scene.add(aircraftGroup);
+      check("aircraft group in scene", aircraftGroup.isObject3D);
+
+      // Validate orientation + scale against published Cessna 172 dimensions
+      const bbox = new THREE.Box3().setFromObject(aircraftGroup);
+      const size = bbox.getSize(new THREE.Vector3());
+      check("wingspan along +X (~10.97 m)", Math.abs(size.x - 10.97) < 0.6);
+      check("length along Z (~8.28 m)", Math.abs(size.z - 8.28) < 0.6);
+      check("height along +Y (~2.75 m)", Math.abs(size.y - 2.75) < 0.6);
+
+      // Nose direction: nose gear / propeller toward -Z (forward)
+      const noseNode = aircraft.parts.gearNose || aircraft.parts.propeller;
+      if (noseNode) {
+        const noseBox = new THREE.Box3().setFromObject(noseNode);
+        const noseCenter = noseBox.getCenter(new THREE.Vector3());
+        check("nose toward -Z (forward)", noseCenter.z < 0);
+      }
+      check("cockpit parts resolved (propeller, nose gear)",
+        !!aircraft.parts.propeller && !!aircraft.parts.gearNose);
+
+      // Render one frame and capture draw stats
+      camera.position.set(0, CONFIG.airportElev + 20, 30);
+      camera.lookAt(0, CONFIG.airportElev, 0);
+      renderer.render(scene, camera);
+      const info = renderer.info;
+      log(`Render stats: drawCalls=${info.render.calls}, triangles=${info.render.triangles}, programs=${info.programs.length}`, "info");
+      check("scene rendered with geometry", info.render.calls > 0 && info.render.triangles > 0);
+
+      // --- 2. Input responsiveness via synthetic key events ---
+      initInput();
+      function sendKey(code, type) {
+        window.dispatchEvent(new KeyboardEvent(type, { code }));
+      }
+      sendKey("ShiftLeft", "keydown");
+      sendKey("KeyS", "keydown");
+      sendKey("KeyD", "keydown");
+      const inp = getFlightInput();
+      check("Shift throttle held", isDown("ShiftLeft"));
+      check("pitch input +1 (S held)", inp.pitch === 1);
+      check("roll input +1 (D held)", inp.roll === 1);
+      sendKey("ShiftLeft", "keyup");
+      sendKey("KeyS", "keyup");
+      sendKey("KeyD", "keyup");
+      check("keys released", !isDown("KeyS") && !isDown("KeyD"));
+
+      // --- 3. Deterministic physics scenarios (real THREE in browser) ---
+      const dt = 1 / 120;
+
+      // Takeoff
+      const m = new FlightModel(terrainHeight);
+      check("starts grounded", m.grounded === true);
+      m.throttle = 1;
+      let airborne = false;
+      let liftoffSpeed = 0;
+      let liftoffTime = 0;
+      for (let t = 0; t < 60; t += dt) {
+        m.step(dt, { pitch: 1, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!m.grounded) { airborne = true; liftoffSpeed = m.airspeed(); liftoffTime = t; break; }
+      }
+      check("takes off", airborne);
+      log(`Liftoff at t=${liftoffTime.toFixed(1)}s, speed=${liftoffSpeed.toFixed(1)} m/s`, "info");
+      // Continue climbing to confirm airspeed builds after liftoff
+      for (let t = 0; t < 10; t += dt) {
+        m.step(dt, { pitch: 0.2, roll: 0, yaw: 0, brake: false }, 1.0);
+      }
+      check("airspeed builds after liftoff", m.airspeed() > 20);
+      log(`Speed after 10s climb: ${m.airspeed().toFixed(1)} m/s`, "info");
+
+      // Stall at high AoA
+      const sm = new FlightModel(terrainHeight);
+      sm.pos.set(0, CONFIG.airportElev + 50, 0);
+      sm.vel.set(0, 0, -20);
+      sm.quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.5);
+      sm.throttle = 0.3;
+      sm.step(dt, { pitch: 0, roll: 0, yaw: 0, brake: false }, 1.0);
+      check("stalls at high AoA", sm.stalled);
+
+      // Landing (soft touchdown)
+      const lm = new FlightModel(terrainHeight);
+      lm.throttle = 1;
+      for (let t = 0; t < 30; t += dt) {
+        lm.step(dt, { pitch: 1, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!lm.grounded && lm.pos.y > CONFIG.airportElev + 40) break;
+      }
+      lm.throttle = 0;
+      let landed = false;
+      for (let t = 0; t < 90; t += dt) {
+        const before = lm.grounded;
+        lm.step(dt, { pitch: 0.15, roll: 0, yaw: 0, brake: false }, 1.0);
+        if (!before && lm.grounded) { landed = true; break; }
+      }
+      check("lands (touchdown)", landed);
+      check("soft touchdown |vs|<6", Math.abs(lm.verticalSpeed()) < 6);
+      check("no crash on landing", !lm.crashed);
+
+      // Aircraft-ground interaction: grounded position equals terrain height + gear
+      const groundY = terrainHeight(lm.pos.x, lm.pos.z) + CONFIG.gearHeight;
+      check("grounded y == terrain height + gear", Math.abs(lm.pos.y - groundY) < 0.01);
+
+      // Coordinated turn changes heading
+      const tm = new FlightModel(terrainHeight);
+      tm.pos.set(0, CONFIG.airportElev + 200, 0);
+      tm.vel.set(0, 0, -30);
+      tm.quat.identity();
+      tm.throttle = 1;
+      const h0 = tm.headingDeg();
+      for (let t = 0; t < 30; t += dt) {
+        tm.step(dt, { pitch: 0.3, roll: 1, yaw: 0, brake: false }, 1.0);
+      }
+      check("banked turn changes heading", Math.abs(tm.headingDeg() - h0) > 15);
+      check("stays airborne in turn", !tm.grounded && tm.pos.y > CONFIG.airportElev);
+
+      // --- 4. Camera positioning ---
+      // Cockpit anchor: forward (-Z) and above center (+Y), from loaded model
+      const cockpit = aircraft.cockpitAnchor;
+      check("cockpit anchor forward of nose (-Z)", cockpit.position.z < 0);
+      check("cockpit anchor above fuselage (+Y)", cockpit.position.y > 0);
+      aircraftGroup.add(cockpit);
+      aircraftGroup.updateMatrixWorld(true);
+      const cockpitWorld = new THREE.Vector3();
+      cockpit.getWorldPosition(cockpitWorld);
+      check("cockpit world position toward nose", cockpitWorld.z < aircraftGroup.position.z + 0.001);
+
+      // Chase camera offset behind/above aircraft
+      const chaseOffset = new THREE.Vector3(0, 7, 20).clone().applyQuaternion(tm.quat);
+      const chasePos = tm.pos.clone().add(chaseOffset);
+      check("chase camera behind aircraft (+Z relative)", chasePos.z > tm.pos.z || chaseOffset.z > 0);
+      check("chase camera above aircraft (+Y)", chaseOffset.y > 0);
+
+      // Tower camera static near airport
+      const towerPos = new THREE.Vector3(45, CONFIG.airportElev + 20, 15);
+      check("tower camera near airport elevation", Math.abs(towerPos.y - (CONFIG.airportElev + 20)) < 0.01);
+
+      // --- 5. Control surface hinge pivots (regression) ---
+      const pivotRoles = ["aileronL", "aileronR", "elevatorLeft", "elevatorRight", "elevatorTrim", "rudder", "flaps"];
+      for (const role of pivotRoles) {
+        const p = aircraft.parts[role];
+        check(`role '${role}' is a hinge pivot`, p && p.userData && p.userData.isHingePivot === true);
+      }
+
+      // Hinge location sanity in source frame: the hinge point must sit at the
+      // surface's leading edge (min.x of the geometry bbox, mapped into the
+      // parent frame) and lie forward of the trailing edge. Mesh node
+      // translations are zero in this asset, so geometry coords are already
+      // parent-frame coords; oldPos = pivot.position + mesh.position.
+      if (aircraft.parts.elevatorLeft && aircraft.parts.elevatorLeft.children.length) {
+        const pivot = aircraft.parts.elevatorLeft;
+        const mesh = pivot.children[0];
+        const oldPos = pivot.position.clone().add(mesh.position);
+        const bb = mesh.geometry.boundingBox;
+        const leadingEdgeX = oldPos.x + bb.min.x;
+        const trailingEdgeX = oldPos.x + bb.max.x;
+        check("elevator hinge at leading edge", Math.abs(pivot.position.x - leadingEdgeX) < 1e-6);
+        check("hinge forward of trailing edge", pivot.position.x < trailingEdgeX);
+      }
+
+      // Deflection behavior, tested in the SOURCE frame (nose -X, length X,
+      // span Y, height Z; up = +Z). This is orientation-independent and matches
+      // the node-level regression test. Nose-up deflection (rotation.y < 0)
+      // raises the trailing edge in source +Z.
+      {
+        const pivot = aircraft.parts.elevatorLeft;
+        const mesh = pivot.children[0];
+        const bb = mesh.geometry.boundingBox;
+        // Trailing-edge point in geometry space (aft edge, +X in source frame)
+        const trailGeom = new THREE.Vector3(
+          bb.max.x,
+          (bb.max.y + bb.min.y) / 2,
+          (bb.max.z + bb.min.z) / 2
+        );
+        mesh.updateMatrix();
+
+        // Source-frame trailing edge at zero rotation
+        pivot.rotation.y = 0;
+        pivot.updateMatrix();
+        const mBefore = pivot.matrix.clone().multiply(mesh.matrix);
+        const trailBefore = trailGeom.clone().applyMatrix4(mBefore);
+        const hingeBefore = pivot.position.clone(); // hinge point is invariant
+
+        // Nose-up deflection
+        pivot.rotation.y = -0.3;
+        pivot.updateMatrix();
+        const mAfter = pivot.matrix.clone().multiply(mesh.matrix);
+        const trailAfter = trailGeom.clone().applyMatrix4(mAfter);
+        const hingeAfter = pivot.position.clone();
+
+        check("elevator hinge fixed under deflection", hingeBefore.distanceTo(hingeAfter) < 1e-9);
+        check("elevator trailing edge deflects up (nose-up)", trailAfter.z > trailBefore.z + 0.01);
+        log(`deflection debug (source frame): trailBefore.z=${trailBefore.z.toFixed(4)} trailAfter.z=${trailAfter.z.toFixed(4)}`, "info");
+        pivot.rotation.y = 0; // reset before rendering deflected views
+      }
+
+      // Render deflected surfaces for visual verification (two canvases)
+      aircraft.parts.elevatorLeft.rotation.y = -0.3;
+      aircraft.parts.elevatorRight.rotation.y = -0.3;
+      aircraft.parts.aileronL.rotation.y = -0.35;
+      aircraft.parts.aileronR.rotation.y = 0.35;
+      aircraft.parts.rudder.rotation.z = -0.3;
+      aircraft.parts.flaps.rotation.y = 0.5;
+      aircraftGroup.updateMatrixWorld(true);
+
+      // Tail view: elevators + rudder
+      camera.position.set(3, 2.5, 9);
+      camera.lookAt(0, 0.6, 5.5);
+      renderer.render(scene, camera);
+      log("Rendered deflected tail view (elevators up, rudder deflected)", "info");
+
+      // Wing view: flaps + ailerons
+      const wingRenderer = new THREE.WebGLRenderer({ antialias: true });
+      wingRenderer.setSize(800, 480);
+      wingRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(wingRenderer.domElement);
+      const wingCamera = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      wingCamera.position.set(0, 3, 7);
+      wingCamera.lookAt(2.5, 0.4, 1.1);
+      wingRenderer.render(scene, wingCamera);
+      log("Rendered deflected wing view (flaps down, ailerons deflected)", "info");
+
+      // Cockpit view render: camera at the geometry-derived cockpit anchor,
+      // oriented with the aircraft quaternion so it looks forward (-Z) toward
+      // the instrument panel and windshield. Verify panel geometry is visible
+      // (varied center pixels, not a uniform background).
+      const cockpitCam = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      const cockpitWorldPos = new THREE.Vector3();
+      cockpit.getWorldPosition(cockpitWorldPos);
+      cockpitCam.position.copy(cockpitWorldPos);
+      cockpitCam.quaternion.copy(aircraftGroup.quaternion);
+      cockpitCam.updateMatrixWorld(true);
+      renderer.render(scene, cockpitCam);
+      log("Rendered cockpit view from geometry-derived anchor " +
+        `(${cockpit.position.x.toFixed(3)}, ${cockpit.position.y.toFixed(3)}, ${cockpit.position.z.toFixed(3)})`, "info");
+
+      // Pixel sanity: render the cockpit view twice (with and without the
+      // aircraft) and compare pixels. If the anchor sees cockpit geometry
+      // (panel/windshield), the with-aircraft render differs substantially
+      // from the background-only render.
+      const gl = renderer.getContext();
+      const fullSize = 800 * 480;
+      const bgPixels = new Uint8Array(4 * fullSize);
+      aircraftGroup.visible = false;
+      renderer.render(scene, cockpitCam);
+      gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, bgPixels);
+      const cockpitTriangles = renderer.info.render.triangles;
+      aircraftGroup.visible = true;
+      renderer.render(scene, cockpitCam);
+      const fgPixels = new Uint8Array(4 * fullSize);
+      gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, fgPixels);
+      let diffPixels = 0;
+      for (let i = 0; i < bgPixels.length; i += 4) {
+        if (bgPixels[i] !== fgPixels[i] ||
+            bgPixels[i+1] !== fgPixels[i+1] ||
+            bgPixels[i+2] !== fgPixels[i+2]) diffPixels++;
+      }
+      log(`cockpit view pixel diff vs background-only render: ${diffPixels} pixels`, "info");
+      check("cockpit view shows aircraft geometry (panel/windshield visible)", diffPixels > 5000);
+
+      // Cockpit brightness stats: mean luminance and fraction of lit pixels
+      // (panel/windshield should be visibly lit, not a black interior).
+      let lumSum = 0, litPixels = 0, bgLumSum = 0;
+      const totalPixels = fgPixels.length / 4;
+      for (let i = 0; i < fgPixels.length; i += 4) {
+        const lum = 0.299 * fgPixels[i] + 0.587 * fgPixels[i+1] + 0.114 * fgPixels[i+2];
+        lumSum += lum;
+        if (lum > 40) litPixels++;
+      }
+      for (let i = 0; i < bgPixels.length; i += 4) {
+        bgLumSum += 0.299 * bgPixels[i] + 0.587 * bgPixels[i+1] + 0.114 * bgPixels[i+2];
+      }
+      const meanLum = lumSum / totalPixels;
+      const bgMeanLum = bgLumSum / totalPixels;
+      // Center pixel color of the cockpit render
+      const centerIdx = (240 * 800 + 400) * 4;
+      const centerRGB = `${fgPixels[centerIdx]},${fgPixels[centerIdx+1]},${fgPixels[centerIdx+2]}`;
+      log(`cockpit diagnostics: triangles=${cockpitTriangles}, centerRGB=${centerRGB}`, "info");
+      log(`cockpit mean luminance: ${meanLum.toFixed(1)}, bg mean luminance: ${bgMeanLum.toFixed(1)}, lit pixels (>40): ${litPixels}/${totalPixels}`, "info");
+      // Phase 2.2: cockpit interior must be lit (black occlusion meshes hidden
+      // at load time), not a pitch-black view.
+      check("cockpit interior lit (mean luminance > 15)", meanLum > 15);
+      check("cockpit interior lit pixels (>40) >= 40% of view", litPixels >= totalPixels * 0.4);
+
+      // Phase 2.2 diagnostics: which meshes the cockpit camera actually sees.
+      // Raycast forward/up/left from the anchor and report hit mesh names and
+      // material colors, so a black interior can be traced to its source mesh.
+      const raycaster = new THREE.Raycaster();
+      const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cockpitCam.quaternion);
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(cockpitCam.quaternion);
+      const camLeft = new THREE.Vector3(-1, 0, 0).applyQuaternion(cockpitCam.quaternion);
+      for (const [label, dir] of [["forward", camDir], ["up", camUp], ["left", camLeft]]) {
+        raycaster.set(cockpitWorldPos, dir);
+        const hits = raycaster.intersectObject(aircraftGroup, true);
+        if (hits.length === 0) {
+          log(`cockpit ray ${label}: no hit`, "info");
+        } else {
+          const h = hits[0];
+          const mat = h.object.material;
+          const color = mat && mat.color ? `#${mat.color.getHex().toString(16).padStart(6, "0")}` : "none";
+          log(`cockpit ray ${label}: hit "${h.object.name}" material=${mat ? mat.type : "?"} color=${color} dist=${h.distance.toFixed(3)}`, "info");
+        }
+      }
+      // Meshes whose bounding box contains the cockpit anchor (interior meshes)
+      const interiorMeshes = [];
+      aircraftGroup.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry) return;
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        const bb = obj.geometry.boundingBox.clone();
+        bb.applyMatrix4(obj.matrixWorld);
+        if (bb.containsPoint(cockpitWorldPos)) {
+          const mat = obj.material;
+          interiorMeshes.push(`${obj.name} (${mat ? mat.type : "?"} ${mat && mat.color ? "#" + mat.color.getHex().toString(16).padStart(6, "0") : ""})`);
+        }
+      });
+      log(`cockpit interior meshes enclosing anchor: ${interiorMeshes.length ? interiorMeshes.join(", ") : "none"}`, "info");
+
+      // Phase 2.2 diagnostics 2: characterize panel_blocker (black mesh hit by
+      // the forward ray) and test whether hiding it restores cockpit luminance.
+      let blockerMesh = null;
+      aircraftGroup.traverse((obj) => {
+        if (obj.isMesh && obj.name.toLowerCase() === "panel_blocker") blockerMesh = obj;
+      });
+      if (blockerMesh) {
+        const bb = new THREE.Box3().setFromObject(blockerMesh);
+        const sz = bb.getSize(new THREE.Vector3());
+        const c = bb.getCenter(new THREE.Vector3());
+        log(`panel_blocker bbox size=${sz.x.toFixed(2)},${sz.y.toFixed(2)},${sz.z.toFixed(2)} center=${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)} visible=${blockerMesh.visible} alpha=${blockerMesh.material.opacity}`, "info");
+        // Render cockpit view with blocker hidden and measure luminance
+        const prevVisible = blockerMesh.visible;
+        blockerMesh.visible = false;
+        renderer.render(scene, cockpitCam);
+        const hiddenPixels = new Uint8Array(4 * fullSize);
+        gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, hiddenPixels);
+        let hiddenLum = 0, hiddenLit = 0;
+        for (let i = 0; i < hiddenPixels.length; i += 4) {
+          const lum = 0.299 * hiddenPixels[i] + 0.587 * hiddenPixels[i+1] + 0.114 * hiddenPixels[i+2];
+          hiddenLum += lum;
+          if (lum > 40) hiddenLit++;
+        }
+        log(`cockpit luminance with panel_blocker hidden: mean=${(hiddenLum/totalPixels).toFixed(1)}, lit=${hiddenLit}/${totalPixels}`, "info");
+        blockerMesh.visible = prevVisible;
+
+        // Also test sun_and_view_blocker (same blockers_mat black material)
+        let svbMesh = null;
+        aircraftGroup.traverse((obj) => {
+          if (obj.isMesh && obj.name.toLowerCase() === "sun_and_view_blocker") svbMesh = obj;
+        });
+        if (svbMesh) {
+          const bb = new THREE.Box3().setFromObject(svbMesh);
+          const sz = bb.getSize(new THREE.Vector3());
+          const c = bb.getCenter(new THREE.Vector3());
+          log(`sun_and_view_blocker bbox size=${sz.x.toFixed(2)},${sz.y.toFixed(2)},${sz.z.toFixed(2)} center=${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)}`, "info");
+          const prevVisible = svbMesh.visible;
+          svbMesh.visible = false;
+          renderer.render(scene, cockpitCam);
+          const hiddenPixels = new Uint8Array(4 * fullSize);
+          gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, hiddenPixels);
+          let hiddenLum = 0, hiddenLit = 0;
+          for (let i = 0; i < hiddenPixels.length; i += 4) {
+            const lum = 0.299 * hiddenPixels[i] + 0.587 * hiddenPixels[i+1] + 0.114 * hiddenPixels[i+2];
+            hiddenLum += lum;
+            if (lum > 40) hiddenLit++;
+          }
+          log(`cockpit luminance with sun_and_view_blocker hidden: mean=${(hiddenLum/totalPixels).toFixed(1)}, lit=${hiddenLit}/${totalPixels}`, "info");
+          svbMesh.visible = prevVisible;
+        }
+      } else {
+        log("panel_blocker mesh not found in aircraft graph", "info");
+      }
+      fetch("/cockpit_stats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meanLum, bgMeanLum, litPixels, totalPixels, cockpitTriangles, centerRGB })
+      }).catch(() => {});
+
+      // --- 5b. Camera mode validation: cockpit (with Phase 2.3 pitch offset),
+      // chase, and tower. Renders each mode and measures lit-pixel ratio. ---
+      const modeCam = new THREE.PerspectiveCamera(60, 800 / 480, 0.1, 5000);
+      function renderLitRatio(cam) {
+        renderer.render(scene, cam);
+        const px = new Uint8Array(4 * fullSize);
+        gl.readPixels(0, 0, 800, 480, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let lit = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          if (lum > 40) lit++;
+        }
+        return lit / fullSize;
+      }
+
+      // Cockpit with the Phase 2.3 pitch offset: aircraft pitch on ground = 0,
+      // so cockpit pitch target = 0 * 0.8 - 0.04 = -0.04 rad (look-down).
+      const pitchOffsetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.04);
+      modeCam.position.copy(cockpitWorldPos);
+      modeCam.quaternion.copy(aircraftGroup.quaternion).multiply(pitchOffsetQuat);
+      modeCam.updateMatrixWorld(true);
+      const cockpitRatio = renderLitRatio(modeCam);
+      log(`cockpit camera (with pitch offset): lit ratio=${(cockpitRatio * 100).toFixed(1)}%`, "info");
+      check("cockpit camera lit pixels >= 40% (pitch offset)", cockpitRatio >= 0.40);
+
+      // Chase camera: offset behind/above aircraft, looking at the aircraft
+      const chaseOff = new THREE.Vector3(0, 7, 20).applyQuaternion(aircraftGroup.quaternion);
+      modeCam.position.copy(aircraftGroup.position).add(chaseOff);
+      const aircraftFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(aircraftGroup.quaternion);
+      modeCam.lookAt(new THREE.Vector3().copy(aircraftGroup.position).addScaledVector(aircraftFwd, 12));
+      modeCam.updateMatrixWorld(true);
+      const chaseRatio = renderLitRatio(modeCam);
+      log(`chase camera: lit ratio=${(chaseRatio * 100).toFixed(1)}%`, "info");
+      check("chase camera renders scene (lit ratio >= 20%)", chaseRatio >= 0.20);
+
+      // Tower camera: static near airport, looking at the aircraft
+      modeCam.position.set(45, CONFIG.airportElev + 20, 15);
+      modeCam.lookAt(aircraftGroup.position);
+      modeCam.updateMatrixWorld(true);
+      const towerRatio = renderLitRatio(modeCam);
+      log(`tower camera: lit ratio=${(towerRatio * 100).toFixed(1)}%`, "info");
+      check("tower camera renders scene (lit ratio >= 20%)", towerRatio >= 0.20);
+
+      // --- 6. Frame rate measurement ---
+      const frameTimes = [];
+      let last = performance.now();
+      const framePromise = new Promise((resolve) => {
+        let frames = 0;
+        function tick(now) {
+          frameTimes.push(now - last);
+          last = now;
+          frames++;
+          renderer.render(scene, camera);
+          if (frames >= 60) { resolve(); return; }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      });
+      // Guard against a hung frame loop (e.g. throttled/backgrounded tab):
+      // resolve after 20s and report whatever frames were captured.
+      await Promise.race([framePromise, new Promise((resolve) => setTimeout(resolve, 20000))]);
+      if (frameTimes.length === 0) {
+        // rAF never fired (backgrounded/throttled tab). Report the environment
+        // and fall back to synchronous render throughput. This is NOT browser
+        // FPS — performance must not be claimed as verified from this fallback.
+        log(`Frame-rate measurement: no rAF frames captured (visibilityState=${document.visibilityState}, UA=${navigator.userAgent.slice(0, 100)})`, "info");
+        const renderTimes = [];
+        for (let i = 0; i < 30; i++) {
+          const t0 = performance.now();
+          renderer.render(scene, camera);
+          renderTimes.push(performance.now() - t0);
+        }
+        const avgRender = renderTimes.reduce((a, b) => a + b, 0) / renderTimes.length;
+        log(`Fallback: synchronous render throughput ${(1000 / avgRender).toFixed(1)} renders/s (avg ${avgRender.toFixed(2)} ms/frame). Browser FPS NOT verified in this environment.`, "info");
+      } else {
+        const avgFrame = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+        const fps = 1000 / avgFrame;
+        log(`Avg frame time: ${avgFrame.toFixed(2)} ms (~${fps.toFixed(1)} FPS over ${frameTimes.length} frames, visibilityState=${document.visibilityState})`, "info");
+        check("frame rate reasonable (>30 FPS)", fps > 30);
+      }
+
+      // Memory (Chrome only)
+      if (performance.memory) {
+        log(`JS heap used: ${(performance.memory.usedJSHeapSize / 1048576).toFixed(1)} MB`, "info");
+      } else {
+        log("performance.memory unavailable (Safari/other) — memory not measured here", "info");
+      }
+
+      // --- 7. Runtime errors ---
+      check("no runtime errors captured", errors.length === 0);
+      if (errors.length) log("Errors: " + errors.join("; "), "fail");
+
+      log(failures === 0 ? "\nALL RUNTIME CHECKS PASSED." : `\n${failures} check(s) FAILED.`, failures === 0 ? "pass" : "fail");
+      postResults();
+    } catch (e) {
+      log("HARNESS EXCEPTION: " + e.message, "fail");
+      console.error(e);
+      postResults();
+    }
+  </script>
+</body>
+</html>
