@@ -1,0 +1,41 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "AeroHare",
+  "version": "0.1.0-alpha.1",
+  "identifier": "com.aerohare.simulator",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "node tools/stage_frontend.js",
+    "beforeDevCommand": "node tools/stage_frontend.js"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AeroHare",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}
